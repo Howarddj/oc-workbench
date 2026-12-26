@@ -138,6 +138,28 @@ class Workspace:
             shutil.copytree(source, self.oc_dir / relative, dirs_exist_ok=True,
                             copy_function=shutil.copyfile)
 
+    def install_tree(self, efi_tree):
+        """Copy an EFI-shaped tree (OC/, BOOT/) over this EFI, asking for a password at most once."""
+        efi_tree = Path(efi_tree)
+        oc, boot = efi_tree / "OC", efi_tree / "BOOT"
+
+        def copy(base):
+            if oc.is_dir():
+                shutil.copytree(oc, base, dirs_exist_ok=True, copy_function=shutil.copyfile)
+            if boot.is_dir():
+                shutil.copytree(boot, base.parent / "BOOT", dirs_exist_ok=True,
+                                copy_function=shutil.copyfile)
+
+        loader = self.real_dir.parent / "BOOT"
+        if not self._needs_root() and (not boot.is_dir() or os.access(loader, os.W_OK)):
+            copy(self.real_dir)
+        else:
+            system.run_root('if [ -d "$1/OC" ]; then cp -r -- "$1/OC/." "$2/"; fi\n'
+                            'if [ -d "$1/BOOT" ]; then d=$(dirname -- "$2")/BOOT; mkdir -p -- "$d";'
+                            ' cp -r -- "$1/BOOT/." "$d/"; fi; sync', efi_tree, self.real_dir)
+        if self.privileged:
+            copy(self.oc_dir)
+
     def remove(self, relative):
         """Delete a file or folder, keeping a copy in the backup folder."""
         local = self.oc_dir / relative

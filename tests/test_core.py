@@ -1,6 +1,9 @@
 import copy
+import hashlib
+import io
 import os
 import plistlib
+import subprocess
 import zipfile
 
 import pytest
@@ -9,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 
-from ocwb import plistio, schema, snapshot, themes, workspace  # noqa: E402
+from ocwb import checker, plistio, schema, snapshot, system, themes, updater, workspace  # noqa: E402
 from ocwb.document import Document  # noqa: E402
 
 
@@ -272,3 +275,155 @@ def test_vm_disks_change_only_the_copy(tmp_path):
     assert (oc / "config.plist").read_bytes() == original
     assert root["Misc"]["Security"]["Vault"] == "Secure"
     assert not (oc / "Resources" / "Image").exists()
+
+
+def _picture(w, h):
+    image = QImage(w, h, QImage.Format.Format_ARGB32)
+    image.fill(QColor("red"))
+    return image
+
+
+def test_checker_finds_and_repairs(tmp_path):
+    for name in ("Selector", "HardDrive"):
+        (tmp_path / f"{name}.icns").write_bytes(checker.icns_from_image(_picture(300, 300), name))
+    big = themes.png_bytes(_picture(300, 200))
+    (tmp_path / "Apple.icns").write_bytes(big)                                 # renamed picture
+    (tmp_path / "Tool.icns").write_bytes(themes.write_icns(big, big))          # wrong size
+    (tmp_path / "Windows.icns").write_bytes(themes.write_icns(big, big)[:-9])  # cut short
+    _picture(64, 64).save(str(tmp_path / "Shell.png"))                         # not converted
+    wide = themes.png_bytes(_picture(50, 50))
+    (tmp_path / "SetDefault.icns").write_bytes(themes.write_icns(wide, wide))
+    found = {f.name: f for f in checker.check(tmp_path)}
+    assert {"Apple", "Tool", "Windows", "Shell", "SetDefault"} <= found.keys()
+    assert found["Apple"].level == "warning" and found["SetDefault"].level == "error"
+    for _ in range(3):
+        for finding in checker.check(tmp_path):
+            data = checker.repair(tmp_path, finding)
+            if data:
+                (tmp_path / f"{finding.name}.icns").write_bytes(data)
+    left = {f.name for f in checker.check(tmp_path)}
+    assert not left & {"Apple", "Tool", "Windows", "Shell", "SetDefault"}
+
+
+def test_slot_guessing():
+    assert checker.guess_slot("x/macOS.png") == "Apple"
+    assert checker.guess_slot("reset-nvram.jpg") == "ResetNVRAM"
+    assert checker.guess_slot("holiday.jpg") == ""
+
+
+def _pe(tag):
+    head = bytearray(256)
+    head[:2], head[0x3C], head[0x80:0x86] = b"MZ", 0x80, b"PE\0\0\x64\x86"
+    return bytes(head) + tag
+
+
+def _release_info(**changes):
+    asset = {"name": "OpenCore-9.9.9-RELEASE.zip", "size": 5, "digest": "sha256:ab",
+             "browser_download_url": "https://github.com/acidanthera/OpenCorePkg/releases/download/9.9.9/x.zip"}
+    asset.update(changes)
+    return {"tag_name": "9.9.9", "assets": [asset]}
+
+
+def test_release_must_be_verifiable():
+    assert updater.parse_release(_release_info()).sha256 == "ab"
+    for bad in ({"digest": None}, {"browser_download_url": "https://example.com/x.zip"}, {"name": "other"}):
+        with pytest.raises(ValueError):
+            updater.parse_release(_release_info(**bad))
+
+
+def test_unsafe_release_refused(tmp_path):
+    with zipfile.ZipFile(tmp_path / "bad.zip", "w") as z:
+        z.writestr("../x", "x")
+    with pytest.raises(ValueError, match="unsafe"):
+        updater.unpack(tmp_path / "bad.zip", tmp_path / "out")
+
+
+def test_migrate_keeps_the_users_values():
+    root = sample()
+    root["Misc"]["Boot"]["Timeout"] = 42
+    root["DeviceProperties"]["Add"] = {"PciRoot(0x0)": {"mine": b"\x01"}}
+    root["NVRAM"]["Add"] = {"some-guid": {"boot-args": "-v"}}
+    root["PlatformInfo"]["Custom"] = {"Keep": True}
+    root["UEFI"]["Output"]["Gone"] = 1
+    del root["UEFI"]["Output"]["UIScale"]
+    new, added, removed = updater.migrate(root, sample())
+    assert added == ["UEFI/Output/UIScale"] and removed == ["UEFI/Output/Gone"]
+    assert new["Misc"]["Boot"]["Timeout"] == 42
+    for section in ("DeviceProperties", "NVRAM", "PlatformInfo"):
+        assert new[section] == root[section]
+    assert "Gone" in root["UEFI"]["Output"]            # the input is not changed
+
+
+def test_update_apply_and_roll_back(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    oc = tmp_path / "esp" / "EFI" / "OC"
+    old = {"BOOT/BOOTx64.efi": _pe(b"BS: Failed to old"), "OC/OpenCore.efi": _pe(b"old"),
+           "OC/Drivers/OpenRuntime.efi": _pe(b"old"), "OC/Drivers/HfsPlus.efi": _pe(b"mine"),
+           "OC/ACPI/SSDT.aml": b"aml", "OC/Resources/Image/a.icns": b"icon"}
+    for name, data in old.items():
+        path = oc.parent / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (oc / "config.plist").write_bytes(plistio.dumps(sample()))
+    package = tmp_path / "package"
+    for name, data in {"X64/EFI/BOOT/BOOTx64.efi": _pe(b"BS: Failed to new"),
+                       "X64/EFI/OC/OpenCore.efi": _pe(b"new"),
+                       "X64/EFI/OC/Drivers/OpenRuntime.efi": _pe(b"new")}.items():
+        (package / name).parent.mkdir(parents=True, exist_ok=True)
+        (package / name).write_bytes(data)
+    (package / "Docs").mkdir()
+    (package / "Docs" / "Sample.plist").write_bytes(plistio.dumps(sample()))
+
+    def files():
+        return {p.relative_to(oc.parent).as_posix(): p.read_bytes() for p in oc.parent.rglob("*") if p.is_file()}
+
+    before = files()
+    ws = workspace.Workspace(oc)
+    plan = updater.make_plan(package, ws, "9.9.9")
+    assert [r for r, *_ in plan.files] == ["OC/OpenCore.efi", "BOOT/BOOTx64.efi", "OC/Drivers/OpenRuntime.efi"]
+    assert files() == before                                          # planning writes nothing
+    updater.apply(plan, ws)
+    after = files()
+    assert {k for k in after if after[k] != before[k]} == {r for r, *_ in plan.files}
+    assert updater.installed_version(oc)[0] == "9.9.9"
+    updater.roll_back(ws)
+    assert files() == before
+    with pytest.raises(ValueError, match="no update"):
+        updater.roll_back(ws)
+    (oc / "config.plist").write_bytes(before["OC/config.plist"] + b"\n")
+    with pytest.raises(ValueError, match="changed"):
+        updater.apply(plan, ws)
+
+
+def test_install_tree_as_root(tmp_path, monkeypatch):
+    oc = tmp_path / "esp" / "EFI" / "OC"
+    oc.mkdir(parents=True)
+    (oc / "config.plist").write_bytes(b"old")
+    tree = tmp_path / "tree"
+    (tree / "OC").mkdir(parents=True)
+    (tree / "BOOT").mkdir()
+    (tree / "OC" / "OpenCore.efi").write_bytes(b"core")
+    (tree / "BOOT" / "BOOTx64.efi").write_bytes(b"boot")
+    calls = []
+
+    def as_root(script, *args):
+        calls.append(script)
+        subprocess.run(["/bin/sh", "-euc", script, "sh", *map(str, args)], check=True)
+
+    ws = workspace.Workspace(oc)
+    monkeypatch.setattr(system, "run_root", as_root)
+    monkeypatch.setattr(ws, "_needs_root", lambda: True)
+    ws.install_tree(tree)
+    assert len(calls) == 1
+    assert (oc / "OpenCore.efi").read_bytes() == b"core"
+    assert (oc.parent / "BOOT" / "BOOTx64.efi").read_bytes() == b"boot"
+
+
+def test_download_is_checked(tmp_path, monkeypatch):
+    data = b"release"
+    monkeypatch.setattr(updater, "_open", lambda url: io.BytesIO(data))
+    good = updater.Release("9.9.9", "u", hashlib.sha256(data).hexdigest(), len(data))
+    assert updater.download(good, tmp_path).read_bytes() == data
+    with pytest.raises(ValueError, match="checksum"):
+        updater.download(updater.Release("9.9.8", "u", "0" * 64, len(data)), tmp_path)
+    assert not (tmp_path / "OpenCore-9.9.8.zip").exists()

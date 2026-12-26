@@ -14,10 +14,12 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
 
 from .. import OPENCORE_VERSION, __version__, plistio, schema, snapshot, system, workspace
 from ..document import Document
+from .converter import ConverterDialog
 from .editor import Editor
 from .studio import ThemeStudio
 from .testrun import TestRunDialog
 from .themes_page import ThemesPage
+from .update_dialog import UpdateDialog
 
 
 class Window(QMainWindow):
@@ -119,6 +121,8 @@ class Window(QMainWindow):
         bar.addAction(action("Test Run", self.test_run, "F6",
                              tip="Boot OpenCore in a virtual machine with your unsaved settings"))
         bar.addAction(action("Theme Studio", self.open_studio, needs_doc=False))
+        bar.addAction(action("Update OpenCore", self.update_opencore,
+                             tip="Get the latest OpenCore, keeping your setup"))
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bar.addWidget(spacer)
@@ -143,6 +147,7 @@ class Window(QMainWindow):
                                  action("Open Backup Folder", self.show_backups, needs_doc=False)])
         menu.addSeparator()
         menu.addMenu("Appearance").addActions(modes)
+        menu.addAction(action("Convert Images…", self.convert_images, needs_doc=False))
         menu.addAction(action("About", self.about, needs_doc=False))
 
     def _set_enabled(self, on):
@@ -423,6 +428,24 @@ class Window(QMainWindow):
             self.update_title()
             if self.pages.currentWidget() is self.themes:
                 self.themes.reload()
+
+    def convert_images(self):
+        ConverterDialog(self).exec()
+
+    def update_opencore(self):
+        if not self._confirm_discard():
+            return
+        if self.doc.dirty:          # changes were discarded: show what is on disk
+            self.reload_config()
+        UpdateDialog(self).exec()
+
+    def reload_config(self):
+        """Re-read config.plist after the files changed underneath us."""
+        self.doc = Document(plistio.loads(self.workspace.read_config()))
+        self._disk_hash = self._hash(self.workspace)
+        self.editor.load(self.doc)
+        self._fill_sidebar()
+        self.update_title()
 
     def show_backups(self):
         folder = workspace.state_dir()

@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QFil
                                QListWidgetItem, QMessageBox, QPushButton, QSlider, QSplitter,
                                QVBoxLayout, QWidget)
 
-from .. import draft, picker, themes, workspace
+from .. import checker, draft, picker, themes, workspace
+from .converter import ConverterDialog
 from .preview import PickerView, PreviewDialog
 from .testrun import TestRunDialog
 
@@ -127,6 +128,8 @@ class ThemeStudio(QDialog):
         row.addWidget(button("Remove Picture", self.remove_background))
         row.addWidget(button("Colour…", self.background_colour))
         column.addWidget(background)
+        column.addWidget(button("Convert Images…", self.convert_images,
+                                "Make .icns files from PNG, JPEG, SVG and other pictures"))
 
         right = QWidget()
         column = QVBoxLayout(right)
@@ -151,10 +154,22 @@ class ThemeStudio(QDialog):
         column.addLayout(row)
         self.view = PickerView(interactive=True)
         column.addWidget(self.view, 1)
-        self.problems = QLabel()
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        column.addWidget(self.summary)
+        self.problems = QListWidget()
+        self.problems.setMaximumHeight(130)
         self.problems.setWordWrap(True)
-        self.problems.setTextFormat(Qt.TextFormat.PlainText)
+        self.problems.currentRowChanged.connect(self._show_finding)
         column.addWidget(self.problems)
+        row = QHBoxLayout()
+        self.fix_button = button("Fix Selected", self.fix_selected)
+        self.fix_all_button = button("Fix All", self.fix_all)
+        row.addWidget(self.fix_button)
+        row.addWidget(self.fix_all_button)
+        row.addStretch()
+        column.addLayout(row)
 
         split = QSplitter()
         split.addWidget(left)
@@ -345,16 +360,91 @@ class ThemeStudio(QDialog):
         self.save_button.setEnabled(bool(self.draft and self.window.workspace))
         self.save_button.setText("Save to EFI" if self.source == "efi" else "Install into EFI…")
         self.test_button.setEnabled(bool(self.draft and self.window.workspace))
+        self._check()
+
+    # ---- errors ----
+    def _check(self):
+        self.problems.blockSignals(True)
+        self.problems.clear()
+        self.findings = []
+        if self.draft:
+            ws = self.window.workspace
+            self.findings = checker.check(self.draft.folder, self.window.doc.root if ws else None,
+                                          ws.oc_dir if ws else None)
+        for finding in self.findings:
+            mark = {"error": "✖", "warning": "⚠"}.get(finding.level, "•")
+            item = QListWidgetItem(f"{mark} {finding.message}")
+            item.setToolTip(f"Fix: {finding.fix}" if finding.fix else "Cannot be fixed automatically")
+            self.problems.addItem(item)
+        self.problems.blockSignals(False)
+        errors = sum(f.level == checker.ERROR for f in self.findings)
         if not self.draft:
-            self.problems.setText("Open a theme .zip, or read the themes on your EFI partition.")
-            return
-        issues = themes.check_theme(self.draft.folder)
-        if self.view.picker and self.view.picker.font is None:
-            issues.append("No Resources/Font available, so the preview labels use a stand-in font.")
-        if not self.window.workspace:
-            issues.append("No EFI is open: you can edit and export, but not install or test.")
-        self.problems.setText("\n".join(f"⚠ {i}" for i in issues[:4]) if issues
-                              else "✓ Theme looks complete.")
+            text = "Open a theme .zip, or read the themes on your EFI partition."
+        elif not self.findings:
+            text = "✓ No errors found in this theme."
+        else:
+            text = f"{errors} error(s), {len(self.findings) - errors} warning(s)"
+        if self.draft and self.view.picker and self.view.picker.font is None:
+            text += " · No Resources/Font, so preview labels use a stand-in font."
+        if self.draft and not self.window.workspace:
+            text += " · No EFI is open: you can edit and export, but not install or test."
+        self.summary.setText(text)
+        self.problems.setVisible(bool(self.findings))
+        self.fix_button.setEnabled(False)
+        self.fix_all_button.setEnabled(any(f.fix and f.name for f in self.findings))
+
+    def _show_finding(self, row):
+        finding = self.findings[row] if 0 <= row < len(self.findings) else None
+        self.fix_button.setEnabled(bool(finding and finding.fix and finding.name))
+        if finding and finding.name:
+            for index in range(self.icons.count()):
+                if self.icons.item(index).data(NAME) == finding.name:
+                    self.icons.setCurrentRow(index)
+
+    def _donor(self):
+        """An installed theme to borrow missing icons from."""
+        ws = self.window.workspace
+        if not ws:
+            return None
+        names = themes.list_themes(ws.oc_dir)
+        best = "Acidanthera\\GoldenGate"
+        for name in ([best] if best in names else []) + names:
+            if not (self.source == "efi" and name == self.draft.variant):
+                return themes.theme_dir(ws.oc_dir, name)
+        return None
+
+    def _fix(self, findings):
+        donor, failed = self._donor(), []
+        self.draft.remember(sorted({f.name for f in findings}))       # one undo step
+        for finding in findings:
+            try:
+                data = checker.repair(self.draft.folder, finding, donor)
+            except (ValueError, OSError):
+                data = None
+            if data is None:
+                failed.append(finding.name)
+            else:
+                self.draft.set(finding.name, data, record=False)
+        self._changed()
+        if failed:
+            QMessageBox.information(self, "Theme Studio", "Nothing to build these from, so add a picture "
+                                    "for them: " + ", ".join(sorted(set(failed))))
+
+    def fix_selected(self):
+        row = self.problems.currentRow()
+        if self.draft and 0 <= row < len(self.findings) and self.findings[row].fix:
+            self._fix([self.findings[row]])
+
+    def fix_all(self):
+        self._need_draft()
+        # Widths are matched last, after the pictures they depend on are sound.
+        todo = sorted((f for f in self.findings if f.fix and f.name),
+                      key=lambda f: f.fix == "Match the Selector width")
+        if todo:
+            self._fix(todo)
+
+    def convert_images(self):
+        ConverterDialog(self, self).exec()
 
     def selected_icon(self):
         item = self.icons.currentItem()

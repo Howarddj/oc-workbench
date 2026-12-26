@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QColorDialog, QFileDialog, QGroupBox, QHBoxLayout
                                QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from .. import picker, themes
+from .. import checker, picker, themes
 from .preview import PickerView, PreviewDialog
 
 NAME = Qt.ItemDataRole.UserRole
@@ -147,9 +147,9 @@ class ThemesPage(QWidget):
             self.problems.setText("No themes installed. Use “Import Resources” with a copy of "
                                   "OcBinaryData, or import a theme .zip.")
             return
-        issues = themes.check_theme(folder) + [f"Missing: {m}" for m in themes.missing_runtime(self.ws.oc_dir)]
+        issues = [f.message for f in checker.check(folder, oc_dir=self.ws.oc_dir)]
         self.problems.setText("\n".join(f"⚠ {i}" for i in issues[:6])
-                              + (f"\n… and {len(issues) - 6} more" if len(issues) > 6 else "")
+                              + (f"\n… and {len(issues) - 6} more (see Theme Studio)" if len(issues) > 6 else "")
                               if issues else "✓ Theme and picker files look complete.")
 
     # ---- preview ----

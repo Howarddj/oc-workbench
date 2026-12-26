@@ -22,7 +22,7 @@ There is no Flatpak: its sandbox gets in the way of mounting and writing EFI par
     packaging/build.sh           # the program, in dist/oc-workbench (needs uv)
     packaging/make_packages.sh   # packages, in dist/release/
 
-Pushing to `main` builds both architectures on GitHub. Pushing a tag such as `v1.2.0`
+Pushing to `main` builds both architectures on GitHub. Pushing a tag such as `v1.3.0`
 also publishes a release.
 
 If it does not start on an X11 session, install the one library desktops sometimes lack:
@@ -52,8 +52,25 @@ distro's PySide6 (Arch: `pacman -S pyside6`) using `./run.sh`, or build with `pa
 * **Theme Studio**: open a theme `.zip`, or read the themes on your EFI partition. Replace or drop
   in icons, tint, brighten or fade them, set a background picture or colour, and watch the preview
   update. Nothing is written until you press *Save to EFI*, *Install into EFI* or *Export .zip*.
+* **Convert Images** (☰ menu or the studio): turn PNG, JPEG, SVG and other pictures into `.icns`
+  icons and backgrounds with the sizes OpenCanopy accepts.
+* **Theme checker**: the studio lists anything OpenCore would reject (missing, damaged, renamed or
+  wrongly sized icons) and can fix most of it. Fixes wait for *Save*, like other edits.
+* **Update OpenCore**: see below.
 * **Test Run** (*F6*, or *Test in Virtual Machine* in the studio): boots your own OpenCore with
   your unsaved settings and theme in QEMU, inside the app.
+
+## Updating OpenCore
+*Update OpenCore* looks up Acidanthera's latest release, checks the download against GitHub's
+SHA-256 and shows exactly what will change. You can also pick a release `.zip` you downloaded
+(only use official ones: its `ocvalidate` is run on your computer).
+
+* Replaced: `OpenCore.efi`, OpenCore's `BOOTx64.efi`, and drivers and tools that ship with it.
+* Kept: themes, ACPI, kexts, other drivers and tools, and your settings. Kexts are not updated.
+* `config.plist` only gains new settings (with the values from `Sample.plist`, so read the list)
+  and loses obsolete ones. `ocvalidate` then checks it.
+* *Test in VM* boots the updated copy first. *Install* backs up what it replaces, and
+  *Roll Back* restores it. Rolling back needs a running system, so keep a bootable USB too.
 
 ## Test run
 It needs QEMU and the OVMF firmware:

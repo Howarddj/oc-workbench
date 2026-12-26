@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
-from . import themes
+from . import checker, themes
 
 ATTR_VOLUME_ICON, ATTR_GENERIC_LABEL, ATTR_POINTER = 0x1, 0x4, 0x10
 ATTR_MINIMAL, ATTR_FLAVOUR, ATTR_REVERSED = 0x40, 0x80, 0x100
@@ -154,10 +154,14 @@ class Picker:
             path = self.theme / f"{name}.icns" if self.theme else None
             if path and path.is_file():
                 try:
-                    records = themes.read_icns(path.read_bytes())
+                    # Show only what OpenCanopy itself would accept.
+                    records = checker._records(path.read_bytes())
                     record = records.get("ic13" if self.scale == 2 else "ic07")
                     loaded = QImage.fromData(record) if record else QImage()
-                    image = None if loaded.isNull() else loaded
+                    spec = themes.ICON_BY_NAME.get(name)
+                    fits = name == "Background" or not spec or \
+                        checker._fits(spec, self.scale, loaded.width(), loaded.height())
+                    image = None if loaded.isNull() or not fits else loaded
                 except (OSError, ValueError):
                     pass
             self._cache[name] = image
