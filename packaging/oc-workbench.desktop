@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OC Workbench
+Comment=Edit OpenCore configuration and themes
+Exec=oc-workbench %f
+Icon=oc-workbench
+Terminal=false
+Categories=System;Settings;
+StartupWMClass=oc-workbench

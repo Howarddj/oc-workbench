@@ -1,0 +1,64 @@
+# OC Workbench
+
+Edit OpenCore's `config.plist` and OpenCanopy themes on Linux.
+Settings help and templates match **OpenCore 1.0.8**.
+
+## Install
+Pick the file for your distro from the Releases page (or the workflow's artifacts).
+
+| Distro | File | Install |
+|---|---|---|
+| Arch, Manjaro, EndeavourOS | `.pkg.tar.zst` | `sudo pacman -U oc-workbench-*.pkg.tar.zst` |
+| Debian, Ubuntu, Mint | `.deb` | `sudo apt install ./oc-workbench_*.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./oc-workbench-*.rpm` |
+| openSUSE | `.rpm` | `sudo zypper install ./oc-workbench-*.rpm` |
+| Any | `.AppImage` | `chmod +x *.AppImage && ./oc-workbench-*.AppImage` |
+| Any | `.tar.gz` | unpack, then `./install.sh` |
+
+x86_64 needs glibc 2.28 or newer. aarch64 needs glibc 2.39 or newer.
+There is no Flatpak: its sandbox gets in the way of mounting and writing EFI partitions.
+
+## Build
+    packaging/build.sh           # the program, in dist/oc-workbench (needs uv)
+    packaging/make_packages.sh   # packages, in dist/release/
+
+Pushing to `main` builds both architectures on GitHub. Pushing a tag such as `v1.1.0`
+also publishes a release.
+
+If it does not start on an X11 session, install the one library desktops sometimes lack:
+
+| Distro | Command |
+|---|---|
+| Arch | `sudo pacman -S xcb-util-cursor` |
+| Ubuntu / Debian | `sudo apt install libxcb-cursor0` |
+| Fedora | `sudo dnf install xcb-util-cursor` |
+| openSUSE | `sudo zypper install libxcb-cursor0` |
+
+**Alpine / musl, NixOS, ARM:** the prebuilt program is not for these. Run from source with your
+distro's PySide6 (Arch: `pacman -S pyside6`) using `./run.sh`, or build with `packaging/build.sh`.
+
+## Using it
+* **Open** → *Find EFI Partitions* mounts and opens your ESP. If it is root-only you are asked for
+  your password to read it and again when writing.
+* **Edit**: tick booleans in the list, edit other values on the right. Right-click for add, rename,
+  duplicate, move, copy/paste XML. *Ctrl+F* searches names and values.
+* **Snapshot** syncs ACPI, Kexts, Drivers and Tools entries with the files present. You see the
+  list of changes before they are applied.
+* **Validate** runs `ocvalidate` from your OpenCore release (you are asked for it the first time).
+* **Themes**: import, apply, duplicate, export, replace icons, set the background colour.
+
+  **Preview Boot Screen** shows the theme as the picker lays it out, at your resolution,
+  with keyboard, mouse and full screen. **Preview a Theme File** tries a `.zip` before importing.
+  Disk entries in the preview are examples; fonts and labels come from your `Resources`.
+* The **☰** menu has Light / Dark / Follow System.
+
+## Good to know
+* **Keep a bootable USB with a working EFI before changing the one you boot from.**
+* Every save backs up the previous config to `~/.local/state/oc-workbench/backups` (last 50).
+* XML comments (`<!-- -->`) are not kept. `#WARNING` keys and `Comment` fields are.
+* Theme file changes are written immediately; config changes wait for **Save**.
+* A vaulted EFI must be re-signed after any change.
+
+## Licences
+OpenCore sample and documentation text: BSD-3-Clause, Acidanthera (`ocwb/data/OpenCore-LICENSE.txt`).
+Qt for Python: LGPLv3.

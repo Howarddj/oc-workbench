@@ -1,0 +1,156 @@
+"""Where the config lives on disk, with backups and privileged writes when needed."""
+import datetime
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+from . import system
+
+
+def state_dir():
+    base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    return Path(base) / "oc-workbench"
+
+
+def find_config(path):
+    """Accept a config.plist, an OC folder, an EFI folder or a mounted partition."""
+    path = Path(path)
+    if path.suffix.lower() == ".plist":
+        return path
+    for candidate in ("config.plist", "OC/config.plist", "EFI/OC/config.plist"):
+        try:
+            # os.stat, not Path.is_file(): a permission error must not look like "not there".
+            os.stat(path / candidate)
+            return path / candidate
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+    raise FileNotFoundError(f"No config.plist found under {path}")
+
+
+class Workspace:
+    """oc_dir is where we read; real_dir is where changes must end up.
+
+    They differ when the ESP is only readable by root: we then work on a copy
+    and push each change back with pkexec.
+    """
+
+    def __init__(self, path):
+        self._temp = None
+        path = Path(path).absolute()
+        try:
+            config = find_config(path)
+            config.read_bytes()
+            self.real_dir = self.oc_dir = config.parent
+            self.name = config.name
+            list(self.oc_dir.iterdir())
+        except PermissionError:
+            self._open_privileged(path)
+
+    def _open_privileged(self, path):
+        self._temp = tempfile.TemporaryDirectory(prefix="ocwb-")
+        staged = Path(self._temp.name) / "OC"
+        is_file = path.suffix.lower() == ".plist"
+        system.run_root(
+            'if [ "$4" = 1 ]; then src=$(dirname -- "$1"); else src=$1\n'
+            ' for c in "$1/EFI/OC" "$1/OC" "$1"; do [ -f "$c/config.plist" ] && { src=$c; break; }; done; fi\n'
+            '[ -f "$src/config.plist" ] || [ "$4" = 1 ] || { echo "No config.plist found there" >&2; exit 3; }\n'
+            'cp -r -- "$src" "$2"; printf %s "$src" > "$2.src"; chown -R "$3" "$2" "$2.src"',
+            path, staged, f"{os.getuid()}:{os.getgid()}", int(is_file))
+        self.real_dir = Path(Path(f"{staged}.src").read_text())
+        self.oc_dir = staged
+        self.name = path.name if is_file else "config.plist"
+        find_config(staged / self.name)
+
+    @property
+    def privileged(self):
+        return self.oc_dir != self.real_dir
+
+    @property
+    def config_path(self):
+        return self.oc_dir / self.name
+
+    @property
+    def display_path(self):
+        return str(self.real_dir / self.name)
+
+    def read_config(self):
+        return self.config_path.read_bytes()
+
+    # ---- writing ----
+    def _needs_root(self):
+        return self.privileged or not os.access(self.real_dir, os.W_OK)
+
+    def backup_config(self):
+        folder = state_dir() / "backups"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        target = folder / f"{stamp}-{self.name}"
+        shutil.copy2(self.config_path, target, follow_symlinks=True)
+        for old in sorted(folder.glob("*.plist"))[:-50]:
+            old.unlink()
+        return target
+
+    def save_config(self, data):
+        backup = self.backup_config() if self.config_path.exists() else None
+        self.put_file(self.name, data)
+        return backup
+
+    def put_file(self, relative, data):
+        """Atomically write one file inside the OC folder."""
+        real = self.real_dir / relative
+        if not self._needs_root():
+            real.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp = tempfile.mkstemp(dir=real.parent, prefix=".ocwb-")
+            try:
+                with os.fdopen(handle, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temp, real)
+            finally:
+                if os.path.exists(temp):
+                    os.unlink(temp)
+        else:
+            with tempfile.NamedTemporaryFile() as f:
+                f.write(data)
+                f.flush()
+                system.run_root('mkdir -p -- "$(dirname -- "$2")"; cp -- "$1" "$2.ocwb-new"; '
+                                'mv -f -- "$2.ocwb-new" "$2"; sync', f.name, real)
+        if self.privileged:
+            local = self.oc_dir / relative
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(data)
+
+    def put_tree(self, source, relative):
+        """Copy a folder into the OC folder, merging over what is there."""
+        source = Path(source)
+        real = self.real_dir / relative
+        if not self._needs_root():
+            shutil.copytree(source, real, dirs_exist_ok=True, copy_function=shutil.copyfile)
+        else:
+            system.run_root('mkdir -p -- "$2"; cp -r -- "$1/." "$2/"; sync', source, real)
+        if self.privileged:
+            shutil.copytree(source, self.oc_dir / relative, dirs_exist_ok=True,
+                            copy_function=shutil.copyfile)
+
+    def remove(self, relative):
+        """Delete a file or folder, keeping a copy in the backup folder."""
+        local = self.oc_dir / relative
+        if not local.exists():
+            return None
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        keep = state_dir() / "removed" / stamp / local.name
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        if local.is_dir():
+            shutil.copytree(local, keep, copy_function=shutil.copyfile)
+        else:
+            shutil.copyfile(local, keep)
+        if not self._needs_root():
+            target = self.real_dir / relative
+            shutil.rmtree(target) if target.is_dir() else target.unlink()
+        else:
+            system.run_root('rm -rf -- "$1"; sync', self.real_dir / relative)
+        if self.privileged and local.exists():
+            shutil.rmtree(local) if local.is_dir() else local.unlink()
+        return keep
