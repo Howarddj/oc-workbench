@@ -159,7 +159,10 @@ def test_privileged_scripts(tmp_path, monkeypatch):
     oc = tmp_path / "my esp; $(x)" / "EFI" / "OC"
     oc.mkdir(parents=True)
     (oc / "config.plist").write_bytes(plistio.dumps(sample()))
+    (oc.parent / "BOOT").mkdir()
+    (oc.parent / "BOOT" / "BOOTx64.efi").write_bytes(b"loader")
     ws = workspace.Workspace(oc.parent.parent)
+    assert (ws.oc_dir.parent / "BOOT" / "BOOTx64.efi").read_bytes() == b"loader"
     assert ws.privileged and ws.real_dir == oc
     ws.save_config(plistio.dumps({"a": 2}))
     assert plistlib.loads((oc / "config.plist").read_bytes()) == {"a": 2}
@@ -202,3 +205,70 @@ def test_picker_behaviour(tmp_path):
     assert view.selected == 1
     assert picker.read_label(b"\x01\x00\x02\x00\x01\xd6\x00", QColor("white")).width() == 2
     assert picker.read_label(b"junk", QColor("white")) is None
+
+
+def test_theme_draft_writes_nothing_until_asked(tmp_path):
+    from PySide6.QtGui import QColor, QImage
+
+    from ocwb import draft
+
+    picture = QImage(400, 400, QImage.Format.Format_ARGB32)
+    picture.fill(QColor("red"))
+    picture.save(str(tmp_path / "in.png"))
+    source = tmp_path / "theme"
+    source.mkdir()
+    icon = themes.icns_from_file(tmp_path / "in.png", "HardDrive")
+    (source / "HardDrive.icns").write_bytes(icon)
+
+    work = draft.ThemeDraft(source, "A\\B")
+    assert not work.dirty
+    blue = draft.adjusted(icon, QColor("blue"), tint_strength=100)
+    assert themes.icns_image(blue).pixelColor(10, 10) == QColor("blue")
+    assert themes.icns_image(draft.adjusted(icon, opacity=50)).pixelColor(10, 10).alpha() in (127, 128)
+    work.set_many({"HardDrive": blue, "Apple": icon})
+    assert work.changes()[0].keys() == {"HardDrive.icns", "Apple.icns"}
+    assert (source / "HardDrive.icns").read_bytes() == icon and not (source / "Apple.icns").exists()
+    assert work.undo() and not work.dirty
+    work.set("HardDrive", None)
+    assert work.changes() == ({}, ["HardDrive.icns"])
+    work.revert("HardDrive")
+    assert not work.dirty
+
+    background = draft.screen_background(tmp_path / "in.png", 1280, 720, 1)
+    image = themes.icns_image(background, scale=1)
+    assert (image.width(), image.height()) == (1280, 720)
+
+
+def test_vm_disks_change_only_the_copy(tmp_path):
+    from ocwb import vm
+
+    oc = tmp_path / "EFI" / "OC"
+    (oc / "Resources" / "Audio").mkdir(parents=True)
+    (oc / "Resources" / "Audio" / "a.wav").write_bytes(b"x")
+    (oc / "OpenCore.efi").write_bytes(b"core")
+    root = sample()
+    root["Misc"]["Security"]["Vault"] = "Secure"
+    original = plistio.dumps(root)
+    (oc / "config.plist").write_bytes(original)
+
+    with pytest.raises(FileNotFoundError, match="BOOTx64"):
+        vm.build_disks(tmp_path / "work0", oc, root)
+    (tmp_path / "EFI" / "BOOT").mkdir()
+    (tmp_path / "EFI" / "BOOT" / "BOOTx64.efi").write_bytes(b"loader")
+    draft_dir = tmp_path / "draft"
+    draft_dir.mkdir()
+    (draft_dir / "Apple.icns").write_bytes(b"new")
+
+    work = tmp_path / "work"
+    notes = vm.build_disks(work, oc, root, ("A\\B", draft_dir), (1280, 720))
+    copy = work / "esp" / "EFI" / "OC"
+    tested = plistlib.loads((copy / "config.plist").read_bytes())
+    assert tested["Misc"]["Security"]["Vault"] == "Optional"
+    assert tested["UEFI"]["Output"]["Resolution"] == "1280x720"
+    assert (copy / "Resources" / "Image" / "A" / "B" / "Apple.icns").read_bytes() == b"new"
+    assert not (copy / "Resources" / "Audio").exists()
+    assert (work / "win" / "EFI" / "Microsoft" / "Boot" / "bootmgfw.efi").is_file()
+    assert any("Vault" in n for n in notes)
+    assert (oc / "config.plist").read_bytes() == original
+    assert root["Misc"]["Security"]["Vault"] == "Secure"
+    assert not (oc / "Resources" / "Image").exists()

@@ -55,7 +55,11 @@ class Workspace:
             'if [ "$4" = 1 ]; then src=$(dirname -- "$1"); else src=$1\n'
             ' for c in "$1/EFI/OC" "$1/OC" "$1"; do [ -f "$c/config.plist" ] && { src=$c; break; }; done; fi\n'
             '[ -f "$src/config.plist" ] || [ "$4" = 1 ] || { echo "No config.plist found there" >&2; exit 3; }\n'
-            'cp -r -- "$src" "$2"; printf %s "$src" > "$2.src"; chown -R "$3" "$2" "$2.src"',
+            'cp -r -- "$src" "$2"; printf %s "$src" > "$2.src"; chown -R "$3" "$2" "$2.src"\n'
+            # The test run also needs the loader that sits next to the OC folder.
+            'boot=$(dirname -- "$src")/BOOT/BOOTx64.efi\n'
+            'if [ "$4" != 1 ] && [ -f "$boot" ]; then d=$(dirname -- "$2")/BOOT; mkdir -p -- "$d";'
+            ' cp -- "$boot" "$d/"; chown -R "$3" "$d"; fi',
             path, staged, f"{os.getuid()}:{os.getgid()}", int(is_file))
         self.real_dir = Path(Path(f"{staged}.src").read_text())
         self.oc_dir = staged

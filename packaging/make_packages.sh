@@ -45,6 +45,7 @@ Maintainer: Howarddj <Howarddj@users.noreply.github.com>
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
 Depends: libc6 (>= $glibc), libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1, libxcb-image0, libxcb-render-util0, libxcb-shape0, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libegl1, libgl1, libfontconfig1, libfreetype6, libglib2.0-0 | libglib2.0-0t64, libdbus-1-3, libzstd1
 Recommends: pkexec | policykit-1, udisks2, libglib2.0-bin
+Suggests: qemu-system-x86, ovmf
 Section: utils
 Priority: optional
 Homepage: $url
@@ -74,6 +75,8 @@ Summary: $summary
 License: BSD-3-Clause AND LGPL-3.0-only
 URL: $url
 AutoReqProv: no
+Suggests: qemu-system-x86
+Suggests: edk2-ovmf
 $requires
 %description
 Edit every OpenCore setting, manage OpenCanopy themes and preview the boot picker.
@@ -102,7 +105,8 @@ if command -v bsdtar >/dev/null && command -v zstd >/dev/null; then
     printf 'size = %s\narch = %s\nlicense = BSD-3-Clause\nlicense = LGPL-3.0-only\n' "$(du -sb "$pkg/usr" | cut -f1)" "$arch"
     printf 'depend = %s\n' xcb-util-cursor xcb-util-wm xcb-util-keysyms xcb-util-image \
       xcb-util-renderutil libxkbcommon-x11 libglvnd fontconfig freetype2 glib2 dbus wayland zstd
-    printf 'optdepend = %s\n' 'polkit: edit root-only EFI partitions' 'udisks2: mount EFI partitions'
+    printf 'optdepend = %s\n' 'polkit: edit root-only EFI partitions' 'udisks2: mount EFI partitions' \
+      'qemu-desktop: test run in a virtual machine' 'edk2-ovmf: firmware for the test run'
   } > "$pkg/.PKGINFO"
   (cd "$pkg"
    bsdtar --uid 0 --gid 0 -czf .MTREE --format=mtree \

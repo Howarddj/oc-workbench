@@ -22,7 +22,7 @@ There is no Flatpak: its sandbox gets in the way of mounting and writing EFI par
     packaging/build.sh           # the program, in dist/oc-workbench (needs uv)
     packaging/make_packages.sh   # packages, in dist/release/
 
-Pushing to `main` builds both architectures on GitHub. Pushing a tag such as `v1.1.0`
+Pushing to `main` builds both architectures on GitHub. Pushing a tag such as `v1.2.0`
 also publishes a release.
 
 If it does not start on an X11 session, install the one library desktops sometimes lack:
@@ -45,18 +45,39 @@ distro's PySide6 (Arch: `pacman -S pyside6`) using `./run.sh`, or build with `pa
 * **Snapshot** syncs ACPI, Kexts, Drivers and Tools entries with the files present. You see the
   list of changes before they are applied.
 * **Validate** runs `ocvalidate` from your OpenCore release (you are asked for it the first time).
-* **Themes**: import, apply, duplicate, export, replace icons, set the background colour.
+* **Themes**: import, apply, duplicate, export, delete, set the background colour.
 
-  **Preview Boot Screen** shows the theme as the picker lays it out, at your resolution,
-  with keyboard, mouse and full screen. **Preview a Theme File** tries a `.zip` before importing.
-  Disk entries in the preview are examples; fonts and labels come from your `Resources`.
+  **Preview Boot Screen** draws the theme the way the picker lays it out. **Preview a Theme File**
+  does the same for a `.zip` before you import it.
+* **Theme Studio**: open a theme `.zip`, or read the themes on your EFI partition. Replace or drop
+  in icons, tint, brighten or fade them, set a background picture or colour, and watch the preview
+  update. Nothing is written until you press *Save to EFI*, *Install into EFI* or *Export .zip*.
+* **Test Run** (*F6*, or *Test in Virtual Machine* in the studio): boots your own OpenCore with
+  your unsaved settings and theme in QEMU, inside the app.
+
+## Test run
+It needs QEMU and the OVMF firmware:
+
+| Distro | Command |
+|---|---|
+| Arch | `sudo pacman -S qemu-desktop edk2-ovmf` |
+| Ubuntu / Debian | `sudo apt install qemu-system-x86 ovmf` |
+| Fedora | `sudo dnf install qemu-system-x86 edk2-ovmf` |
+| openSUSE | `sudo zypper install qemu-x86 qemu-ovmf-x86_64` |
+
+It works on a temporary copy and changes these settings there so it can start in a VM: `Vault`,
+`ScanPolicy`, `SecureBootModel`, `ShowPicker`, `Timeout`, the log `Target` and, unless you choose
+*As configured*, `Resolution`. It shows the picker, theme, drivers and tools for real. It cannot
+test ACPI patches, kexts, device properties or whether macOS boots on your hardware. The systems
+in the list are empty stand-ins. It needs an x86_64 computer to be quick.
+
 * The **☰** menu has Light / Dark / Follow System.
 
 ## Good to know
 * **Keep a bootable USB with a working EFI before changing the one you boot from.**
 * Every save backs up the previous config to `~/.local/state/oc-workbench/backups` (last 50).
 * XML comments (`<!-- -->`) are not kept. `#WARNING` keys and `Comment` fields are.
-* Theme file changes are written immediately; config changes wait for **Save**.
+* Imports and deletions on the Themes page are written immediately; config changes wait for **Save**.
 * A vaulted EFI must be re-signed after any change.
 
 ## Licences

@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
 from .. import OPENCORE_VERSION, __version__, plistio, schema, snapshot, system, workspace
 from ..document import Document
 from .editor import Editor
+from .studio import ThemeStudio
+from .testrun import TestRunDialog
 from .themes_page import ThemesPage
 
 
@@ -61,7 +63,8 @@ class Window(QMainWindow):
         for widget in (title, QLabel(f"Edit OpenCore settings and themes. Reference: OpenCore {OPENCORE_VERSION}.")):
             layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignHCenter)
         for text, slot in (("Find EFI Partitions…", self.find_efi), ("Open config.plist…", self.open_file),
-                           ("Open EFI Folder…", self.open_folder)):
+                           ("Open EFI Folder…", self.open_folder),
+                           ("Theme Studio…", self.open_studio)):
             button = QPushButton(text)
             button.setMinimumWidth(260)
             button.clicked.connect(slot)
@@ -113,6 +116,9 @@ class Window(QMainWindow):
         bar.addAction(action("Snapshot", self.snapshot,
                              tip="Sync ACPI, Kexts, Drivers and Tools with the files in the folder"))
         bar.addAction(action("Validate", self.validate, "F5", tip="Check with OpenCore's ocvalidate"))
+        bar.addAction(action("Test Run", self.test_run, "F6",
+                             tip="Boot OpenCore in a virtual machine with your unsaved settings"))
+        bar.addAction(action("Theme Studio", self.open_studio, needs_doc=False))
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bar.addWidget(spacer)
@@ -404,6 +410,19 @@ class Window(QMainWindow):
                 return
         verdict = "No problems found." if result.returncode == 0 else "ocvalidate reported problems."
         self._report("Validate", f"{verdict}\n{program}", result.stdout + result.stderr)
+
+    def test_run(self):
+        if self.editor.inspector.commit():
+            TestRunDialog(self, self.workspace.oc_dir, self.doc.root).exec()
+
+    def open_studio(self):
+        if self.doc and not self.editor.inspector.commit():
+            return
+        ThemeStudio(self).exec()
+        if self.doc:
+            self.update_title()
+            if self.pages.currentWidget() is self.themes:
+                self.themes.reload()
 
     def show_backups(self):
         folder = workspace.state_dir()

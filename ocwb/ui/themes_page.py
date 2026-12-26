@@ -3,13 +3,13 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QFileDialog, QGroupBox, QHBoxLayout,
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QColorDialog, QFileDialog, QGroupBox, QHBoxLayout,
                                QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from .. import picker, themes, workspace
+from .. import picker, themes
 from .preview import PickerView, PreviewDialog
 
 NAME = Qt.ItemDataRole.UserRole
@@ -48,7 +48,7 @@ class ThemesPage(QWidget):
         right = QWidget()
         column = QVBoxLayout(right)
         self.preview = PickerView()
-        column.addWidget(self.preview, 3)
+        column.addWidget(self.preview, 1)
         row = QHBoxLayout()
         row.addWidget(button("Preview Boot Screen…", self.open_preview,
                              "Interactive, full-screen capable preview of the selected theme"))
@@ -70,23 +70,11 @@ class ThemesPage(QWidget):
         row.addWidget(button("Apple Grey", lambda: self.set_color(themes.APPLE_GRAY)))
         column.addWidget(background)
 
-        self.icons = QListWidget()
-        self.icons.setViewMode(QListWidget.ViewMode.IconMode)
-        self.icons.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.icons.setMovement(QListWidget.Movement.Static)
-        self.icons.setIconSize(QSize(56, 56))
-        self.icons.setGridSize(QSize(112, 88))
-        self.icons.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.icons.itemDoubleClicked.connect(lambda _: self._safely(self.replace_icon))
-        column.addWidget(self.icons, 3)
-        row = QHBoxLayout()
-        row.addWidget(button("Replace Icon…", self.replace_icon, "PNG, JPEG, SVG or ICNS"))
-        row.addWidget(button("Export PNG…", self.export_icon))
-        row.addWidget(button("Remove Icon", self.remove_icon))
-        row.addStretch()
-        column.addLayout(row)
-        note = QLabel("Theme files are written to disk straight away (old copies are backed up). "
-                      "Changes to config.plist wait until you press Save.")
+        studio = button("Edit in Theme Studio…", self.open_studio,
+                        "Change icons, colours and background with a live preview")
+        column.addWidget(studio)
+        note = QLabel("Imports and deletions are written to disk straight away (old copies are backed "
+                      "up). Changes to config.plist wait until you press Save.")
         note.setWordWrap(True)
         note.setEnabled(False)
         column.addWidget(note)
@@ -154,41 +142,11 @@ class ThemesPage(QWidget):
         folder = themes.theme_dir(self.ws.oc_dir, name) if name else None
         self.preview.set_picker(picker.Picker(
             folder, self.ws.oc_dir / "Resources", self.window.doc.root, 960, 540) if folder else None)
-        chosen = self.icons.currentItem().data(NAME) if self.icons.currentItem() else None
-        self.icons.clear()
         self.apply_button.setEnabled(bool(name))
         if not folder:
             self.problems.setText("No themes installed. Use “Import Resources” with a copy of "
                                   "OcBinaryData, or import a theme .zip.")
             return
-        for icon in themes.ICONS:
-            path = folder / f"{icon.name}.icns"
-            item = QListWidgetItem(icon.name)
-            item.setData(NAME, icon.name)
-            size = ("any size" if icon.name == "Background" else
-                    f"{'' if icon.exact else 'up to '}{icon.width}×{icon.height} (2x art is double)")
-            item.setToolTip(f"{icon.about}\n{size}\n{'Required' if icon.required else 'Optional'}")
-            image = None
-            if path.is_file():
-                try:
-                    image = themes.icns_image(path.read_bytes())
-                except (OSError, ValueError):
-                    pass
-            if image is not None and not image.isNull():
-                pixmap = QPixmap(56, 56)
-                pixmap.fill(QColor(*(color or themes.APPLE_BLACK)))
-                painter = QPainter(pixmap)
-                scaled = image.scaled(52, 52, Qt.AspectRatioMode.KeepAspectRatio,
-                                      Qt.TransformationMode.SmoothTransformation)
-                painter.drawImage((56 - scaled.width()) // 2, (56 - scaled.height()) // 2, scaled)
-                painter.end()
-                item.setIcon(QIcon(pixmap))
-            else:
-                item.setText(f"{icon.name}\n({'missing' if icon.required else 'not set'})")
-                item.setForeground(self.palette().placeholderText())
-            self.icons.addItem(item)
-            if icon.name == chosen:
-                self.icons.setCurrentItem(item)
         issues = themes.check_theme(folder) + [f"Missing: {m}" for m in themes.missing_runtime(self.ws.oc_dir)]
         self.problems.setText("\n".join(f"⚠ {i}" for i in issues[:6])
                               + (f"\n… and {len(issues) - 6} more" if len(issues) > 6 else "")
@@ -345,50 +303,5 @@ class ThemesPage(QWidget):
             self.ws.remove(self.relative(name))
             self.reload()
 
-    # ---- icons ----
-    def _icon(self):
-        item = self.icons.currentItem()
-        if not item:
-            raise ValueError("Select an icon first.")
-        return item.data(NAME)
-
-    def _backup(self, path):
-        if path.is_file():
-            keep = workspace.state_dir() / "replaced-icons"
-            keep.mkdir(parents=True, exist_ok=True)
-            stamp = path.stat().st_mtime_ns
-            shutil.copyfile(path, keep / f"{self.current().replace(chr(92), '-')}-{stamp}-{path.name}")
-
-    def replace_icon(self):
-        name = self._icon()
-        folder = self.folder()
-        source, _ = QFileDialog.getOpenFileName(
-            self, f"New image for {name}", str(Path.home()), "Images (*.png *.jpg *.jpeg *.svg *.bmp *.icns)")
-        if not source:
-            return
-        data = themes.icns_from_file(source, name)
-        self._backup(folder / f"{name}.icns")
-        self.ws.put_file(self.relative(self.current()) / f"{name}.icns", data)
-        self.show_selected()
-
-    def export_icon(self):
-        name = self._icon()
-        path = self.folder() / f"{name}.icns"
-        if not path.is_file():
-            raise ValueError("This theme has no such icon.")
-        target, _ = QFileDialog.getSaveFileName(
-            self, "Export PNG", str(Path.home() / f"{name}.png"), "PNG (*.png)")
-        if target and not themes.icns_image(path.read_bytes()).save(target, "PNG"):
-            raise OSError("The PNG could not be written.")
-
-    def remove_icon(self):
-        name = self._icon()
-        icon = themes.ICON_BY_NAME[name]
-        path = self.folder() / f"{name}.icns"
-        if not path.is_file():
-            return
-        warning = " OpenCanopy needs this one to start." if icon.required else ""
-        if QMessageBox.question(self, "Remove icon", f"Remove {name}?{warning}") \
-                == QMessageBox.StandardButton.Yes:
-            self.ws.remove(self.relative(self.current()) / f"{name}.icns")
-            self.show_selected()
+    def open_studio(self):
+        self.window.open_studio()
