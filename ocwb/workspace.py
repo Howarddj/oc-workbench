@@ -160,6 +160,61 @@ class Workspace:
         if self.privileged:
             copy(self.oc_dir)
 
+    def apply_changes(self, source, write=(), delete=()):
+        """Copy the files named in write from source into the OC folder and remove those in delete.
+
+        Paths are relative to the OC folder. Root-only partitions ask for a password once. Files
+        that are removed, and a config.plist that is replaced, are kept in the backup folder.
+        """
+        source, write, delete = Path(source), list(write), list(delete)
+        for relative in write + delete:
+            path = Path(relative)
+            if path.is_absolute() or ".." in path.parts or not path.parts:
+                raise ValueError(f"Unsafe path: {relative}")
+        if not write and not delete:
+            return None
+        needed = sum((source / r).stat().st_size for r in write)
+        try:
+            free = shutil.disk_usage(self.real_dir).free
+        except OSError:
+            free = None
+        if free is not None and write and free < needed + (1 << 16):
+            raise ValueError("There is not enough free space on the EFI partition.")
+        if self.name in write and self.config_path.exists():
+            self.backup_config()
+        kept = None
+        if delete:
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            kept = state_dir() / "removed" / stamp
+            for relative in delete:
+                if (self.oc_dir / relative).is_file():
+                    (kept / relative).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.oc_dir / relative, kept / relative)
+
+        def copy(base):
+            for relative in write:
+                target = base / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                new = target.with_name(target.name + ".ocwb-new")
+                shutil.copyfile(source / relative, new)
+                os.replace(new, target)
+            for relative in delete:
+                (base / relative).unlink(missing_ok=True)
+
+        if not self._needs_root():
+            copy(self.real_dir)
+        else:
+            system.run_root(
+                'src=$1; dst=$2; n=$3; shift 3\n'
+                'while [ "$n" -gt 0 ]; do mkdir -p -- "$(dirname -- "$dst/$1")"\n'
+                ' cp -- "$src/$1" "$dst/$1.ocwb-new"; mv -f -- "$dst/$1.ocwb-new" "$dst/$1"\n'
+                ' shift; n=$((n-1)); done\n'
+                'for f in "$@"; do rm -f -- "$dst/$f"; done; sync',
+                source, self.real_dir, len(write), *write, *delete)
+        if self.privileged:
+            copy(self.oc_dir)
+        return kept
+
     def remove(self, relative):
         """Delete a file or folder, keeping a copy in the backup folder."""
         local = self.oc_dir / relative

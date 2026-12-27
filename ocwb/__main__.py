@@ -28,6 +28,7 @@ def main():
     arguments = [a for a in app.arguments()[1:] if not a.startswith("-")]
     if arguments:
         window.open_path(arguments[0])
+    window.check_app_update()
     return app.exec()
 
 

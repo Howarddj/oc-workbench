@@ -72,6 +72,24 @@ SHA-256 and shows exactly what will change. You can also pick a release `.zip` y
 * *Test in VM* boots the updated copy first. *Install* backs up what it replaces, and
   *Roll Back* restores it. Rolling back needs a running system, so keep a bootable USB too.
 
+## Installed tools
+
+The **Installed Tools** tab lists what is in `EFI/OC/Tools` and what `Misc → Tools` points to. You can
+disable a tool (it leaves the boot picker), enable it again, or delete its file and entry. Deleted files
+and the previous config.plist are kept in `~/.local/state/oc-workbench`.
+
+## Custom EFI tools
+
+The **Custom EFI Tools** tab installs, updates and removes Partition Manager, Keyboard RGB and Boot
+Option Manager from their GitHub releases, checking SHA-256 sums. It was taken from
+[opencore-tools-installer](https://github.com/Howarddj/opencore-tools-installer).
+
+## Updating OC Workbench
+
+The app looks for a new release when it starts (turn that off in the menu), or use
+☰ → **Check for App Updates…**. It verifies the download's SHA-256 and updates the way it was installed:
+pacman, apt, dnf/zypper, AppImage or a plain binary. A copy run from source is updated with `git pull`.
+
 ## Test run
 It needs QEMU and the OVMF firmware:
 

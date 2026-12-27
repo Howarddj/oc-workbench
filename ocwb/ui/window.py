@@ -10,12 +10,16 @@ from PySide6.QtGui import QAction, QActionGroup, QFont, QFontDatabase, QKeySeque
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu,
                                QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-                               QStackedWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+                               QStackedWidget, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import OPENCORE_VERSION, __version__, plistio, schema, snapshot, system, workspace
+from .. import OPENCORE_VERSION, __version__, appupdate, plistio, schema, snapshot, system, workspace
 from ..document import Document
+from .app_update import AppUpdateDialog
 from .converter import ConverterDialog
+from .custom_page import CustomPage
 from .editor import Editor
+from .installed_page import InstalledPage
+from .jobs import Job
 from .studio import ThemeStudio
 from .testrun import TestRunDialog
 from .themes_page import ThemesPage
@@ -47,7 +51,15 @@ class Window(QMainWindow):
         row.setContentsMargins(4, 4, 4, 0)
         row.addWidget(self.sidebar)
         row.addWidget(self.pages, 1)
-        self.setCentralWidget(central)
+        self.installed_page = InstalledPage(self)
+        self.custom_page = CustomPage(self)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(central, "Configuration")
+        self.tabs.addTab(self.installed_page, "Installed Tools")
+        self.tabs.addTab(self.custom_page, "Custom EFI Tools")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.setCentralWidget(self.tabs)
         self._toolbar()
         self.statusBar()
         self._set_enabled(False)
@@ -148,6 +160,12 @@ class Window(QMainWindow):
         menu.addSeparator()
         menu.addMenu("Appearance").addActions(modes)
         menu.addAction(action("Convert Images…", self.convert_images, needs_doc=False))
+        menu.addSeparator()
+        menu.addAction(action("Check for App Updates…", self.update_app, needs_doc=False))
+        at_start = QAction("Check for Updates at Start", self, checkable=True)
+        at_start.setChecked(self.settings.value("check_updates", True, type=bool))
+        at_start.toggled.connect(lambda on: self.settings.setValue("check_updates", on))
+        menu.addAction(at_start)
         menu.addAction(action("About", self.about, needs_doc=False))
 
     def _set_enabled(self, on):
@@ -155,6 +173,15 @@ class Window(QMainWindow):
             act.setEnabled(on)
         self.search.setEnabled(on)
         self.sidebar.setVisible(on)
+        for index in (1, 2):
+            self.tabs.setTabEnabled(index, on)
+
+    def _tab_changed(self, index):
+        page = self.tabs.widget(index)
+        if page is self.installed_page:
+            self.installed_page.reload()
+        elif page is self.custom_page:
+            self.custom_page.shown()
 
     # ---- navigation ----
     def _fill_sidebar(self):
@@ -184,6 +211,8 @@ class Window(QMainWindow):
     def _search(self, text):
         if not self.doc:
             return
+        if text:
+            self.tabs.setCurrentIndex(0)
         if text and self.sidebar.currentRow() != 0:
             self.sidebar.setCurrentRow(0)
         self.editor.set_filter(text)
@@ -225,6 +254,7 @@ class Window(QMainWindow):
         self._set_enabled(True)
         self._fill_sidebar()
         self.update_title()
+        self._tab_changed(self.tabs.currentIndex())
         self.status(f"Opened {space.display_path}"
                     + (" (saving will ask for your password)" if space.privileged else ""))
         return True
@@ -304,6 +334,43 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         event.accept() if self._confirm_discard() else event.ignore()
+
+    def prepare_disk_change(self):
+        """Before a tab writes to the EFI: settle unsaved edits and re-read config.plist."""
+        if self.custom_page.busy:
+            QMessageBox.information(self, "Please wait", "Another tool operation is still running.")
+            return False
+        if not self._confirm_discard():
+            return False
+        try:
+            self.reload_config()
+        except Exception as error:
+            QMessageBox.warning(self, "config.plist", str(error))
+            return False
+        return True
+
+    def set_tools_busy(self, busy):
+        for index in (0, 1):
+            self.tabs.setTabEnabled(index, not busy and (index == 0 or bool(self.doc)))
+        for bar in self.findChildren(QToolBar):
+            bar.setEnabled(not busy)
+
+    # ---- updating this program ----
+    def check_app_update(self):
+        """Look for a newer OC Workbench quietly, at start."""
+        if not self.settings.value("check_updates", True, type=bool):
+            return
+
+        def done(update):
+            if update.newer:
+                button = QPushButton(f"OC Workbench {update.version} is available")
+                button.clicked.connect(lambda _=False: self.update_app(update))
+                self.statusBar().addPermanentWidget(button)
+
+        Job(self, lambda _report: appupdate.check(), done, lambda _error: None)
+
+    def update_app(self, update=None):
+        AppUpdateDialog(self, update).exec()
 
     # ---- tools ----
     def _after_history(self):

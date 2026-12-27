@@ -38,14 +38,18 @@ class Release:
     size: int
 
 
-def _open(url):
+def ssl_context():
     context = ssl.create_default_context()
     cafile = next((c for c in CA_FILES if os.path.isfile(c)), None)
     if cafile:                  # the bundled Python may look for certificates elsewhere
         context.load_verify_locations(cafile)
+    return context
+
+
+def _open(url):
     request = urllib.request.Request(url, headers={"User-Agent": "oc-workbench",
                                                    "Accept": "application/vnd.github+json"})
-    return urllib.request.urlopen(request, timeout=30, context=context)
+    return urllib.request.urlopen(request, timeout=30, context=ssl_context())
 
 
 def parse_release(info, debug=False):
