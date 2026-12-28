@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from . import plistio, system, workspace
 
 API = "https://api.github.com/repos/acidanthera/OpenCorePkg/releases/latest"
+TAG_API = "https://api.github.com/repos/acidanthera/OpenCorePkg/releases/tags/"
 CA_FILES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
             "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem")
 FREE_FORM = {"DeviceProperties/Add", "DeviceProperties/Delete", "NVRAM/Add", "NVRAM/Delete",
@@ -66,13 +67,14 @@ def parse_release(info, debug=False):
     raise ValueError("The latest release has no matching download.")
 
 
-def latest_release(debug=False):
-    with _open(API) as response:
+def latest_release(debug=False, version=None):
+    """The newest release, or the given version's."""
+    with _open(TAG_API + version if version else API) as response:
         return parse_release(json.load(response), debug)
 
 
-def download(release, folder, progress=None):
-    target = Path(folder) / f"OpenCore-{release.version}.zip"
+def download(release, folder, progress=None, name=None):
+    target = Path(folder) / (name or f"OpenCore-{release.version}.zip")
     check, done = hashlib.sha256(), 0
     with _open(release.url) as response, open(target, "wb") as out:
         while chunk := response.read(1 << 16):
@@ -219,13 +221,31 @@ class Plan:
     old_config: bytes = b""
     validation: str = ""
     valid: bool = None
+    switch: str = ""                # the picker being switched to, when nothing else changes
 
     @property
     def empty(self):
         return not self.files and not self.config
 
 
-def make_plan(package, ws, version):
+def boot_warnings(root):
+    """Reasons new or replaced files might not start."""
+    warnings = []
+    if root.get("Misc", {}).get("Security", {}).get("Vault", "Optional") != "Optional":
+        warnings.append("Vault is on: sign the updated files again before rebooting, or "
+                        "OpenCore will refuse to start.")
+    try:
+        state = next(EFIVARS.glob("SecureBoot-8be4df61-*")).read_bytes()
+        if state[-1] == 1:
+            warnings.append("UEFI Secure Boot is on: the new files must be signed with your "
+                            "keys before they will start.")
+    except (StopIteration, OSError, IndexError):
+        pass
+    return warnings
+
+
+def make_plan(package, ws, version, picker=None):
+    """picker: an OpenCanopy.efi to install in place of the release's own."""
     oc = ws.oc_dir
     if not (oc / "OpenCore.efi").is_file():
         raise ValueError("This folder has no OpenCore.efi to update.")
@@ -252,7 +272,10 @@ def make_plan(package, ws, version):
                 continue
             new = _child(source / "OC" / folder, old.name) if old.parent == current else None
             relative = f"OC/{old.relative_to(oc).as_posix()}"
-            if new:
+            if picker and folder == "Drivers" and old.parent == current \
+                    and old.name.lower() == "opencanopy.efi":
+                consider(relative, Path(picker), old)
+            elif new:
                 consider(relative, new, old)
             else:
                 plan.kept.append(f"{relative} (not part of OpenCore)")
@@ -265,17 +288,7 @@ def make_plan(package, ws, version):
     if plan.added or plan.removed:
         plan.config = plistio.dumps(new_root)
 
-    security = root.get("Misc", {}).get("Security", {})
-    if security.get("Vault", "Optional") != "Optional":
-        plan.warnings.append("Vault is on: sign the updated files again before rebooting, or "
-                             "OpenCore will refuse to start.")
-    try:
-        state = next(EFIVARS.glob("SecureBoot-8be4df61-*")).read_bytes()
-        if state[-1] == 1:
-            plan.warnings.append("UEFI Secure Boot is on: the new files must be signed with your "
-                                 "keys before they will start.")
-    except (StopIteration, OSError, IndexError):
-        pass
+    plan.warnings += boot_warnings(root)
     if any(r.startswith("OC/Drivers/") for r, *_ in plan.files) and not \
             any(r == "OC/OpenCore.efi" for r, *_ in plan.files):
         plan.warnings.append("OpenCore.efi already matches but some drivers do not.")
@@ -342,7 +355,8 @@ def apply(plan, ws):
         (backup / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(old, backup / relative)
     (backup / "OC").mkdir(parents=True, exist_ok=True)
-    (backup / "OC" / plan.config_name).write_bytes(plan.old_config)
+    if not plan.switch:         # rolling back a picker switch must not undo later config edits
+        (backup / "OC" / plan.config_name).write_bytes(plan.old_config)
     (backup / "info.json").write_text(json.dumps({"target": str(ws.real_dir), "version": plan.version}))
     with tempfile.TemporaryDirectory() as temp:
         staged = stage(plan, temp)

@@ -69,7 +69,7 @@ SHA-256 and shows exactly what will change. You can also pick a release `.zip` y
 * Kept: themes, ACPI, kexts, other drivers and tools, and your settings. Kexts are not updated.
 * `config.plist` only gains new settings (with the values from `Sample.plist`, so read the list)
   and loses obsolete ones. `ocvalidate` then checks it.
-* *Test in VM* boots the updated copy first. *Install* backs up what it replaces, and
+* **Boot picker**: choose *Standard* or *Modded* (the tools drawer and boot options menu from\n  [Howarddj/OpenCorePkg](https://github.com/Howarddj/OpenCorePkg)). *Switch Picker Only* replaces just\n  `OpenCanopy.efi`. Updates keep your choice, and wait if the modded build for a new version is missing.\n* *Test in VM* boots the updated copy first. *Install* backs up what it replaces, and
   *Roll Back* restores it. Rolling back needs a running system, so keep a bootable USB too.
 
 ## Installed tools
