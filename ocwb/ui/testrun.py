@@ -6,7 +6,7 @@ from PySide6.QtGui import QFontDatabase, QImage, QPainter
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
                                QPlainTextEdit, QPushButton, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import vm
+from .. import modpicker, vm
 
 SIZES = {"1280×720": (1280, 720), "1920×1080": (1920, 1080), "2560×1440": (2560, 1440),
          "As configured": None}
@@ -70,7 +70,7 @@ class TestRunDialog(QDialog):
         self.size_box.currentIndexChanged.connect(self.start)
         row.addWidget(self.size_box)
         row.addStretch()
-        for text, slot in (("Restart Test", self.start), ("Show Hidden (Space)", lambda: self.send("spc")),
+        for text, slot in (("Restart Test", self.start), ("Show/Hide Extras (Space)" if modpicker.is_in_use(oc_dir) else "Show Hidden (Space)", lambda: self.send("spc")),
                            ("Save Screenshot…", self.save)):
             button = QPushButton(text)
             button.setAutoDefault(False)
@@ -78,6 +78,25 @@ class TestRunDialog(QDialog):
             button.clicked.connect(lambda _=False, s=slot: s())
             row.addWidget(button)
         layout.addLayout(row)
+
+        self.modded = modpicker.is_in_use(oc_dir)
+        self.picker_label = QLabel()
+        self.picker_label.setWordWrap(True)
+        layout.addWidget(self.picker_label)
+        if self.modded:
+            self.picker_label.setText("Boot picker: your modded OpenCanopy (detected on this EFI).")
+            extra = QHBoxLayout()
+            for text, key in (("Boot Options (↓)", "down"), ("Tools Drawer (Tab)", "tab"), ("Back (Esc)", "esc")):
+                button = QPushButton(text)
+                button.setAutoDefault(False)
+                button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                button.clicked.connect(lambda _=False, k=key: self.send(k))
+                extra.addWidget(button)
+            extra.addStretch()
+            layout.addLayout(extra)
+        else:
+            self.picker_label.setText("Boot picker: standard OpenCanopy." if modpicker.driver(oc_dir)
+                                      else "Boot picker: this EFI has no OpenCanopy.efi.")
 
         self.screen_view = Screen(self.send)
         self.log_view = QPlainTextEdit()

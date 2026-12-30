@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QFil
                                QListWidgetItem, QMessageBox, QPushButton, QSlider, QSplitter,
                                QVBoxLayout, QWidget)
 
-from .. import checker, draft, picker, themes, workspace
+from .. import checker, draft, modpicker, picker, themes, workspace
 from .converter import ConverterDialog
 from .preview import PickerView, PreviewDialog
 from .testrun import TestRunDialog
@@ -152,6 +152,16 @@ class ThemeStudio(QDialog):
             self.examples[name] = box
         row.addStretch()
         column.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Boot picker"))
+        self.picker_box = QComboBox()
+        self.picker_box.addItems(["Standard OpenCanopy", "Modded OpenCanopy"])
+        self.picker_box.currentIndexChanged.connect(lambda _: self._picker_changed())
+        row.addWidget(self.picker_box)
+        self.picker_label = QLabel()
+        self.picker_label.setWordWrap(True)
+        row.addWidget(self.picker_label, 1)
+        column.addLayout(row)
         self.view = PickerView(interactive=True)
         column.addWidget(self.view, 1)
         self.summary = QLabel()
@@ -189,6 +199,8 @@ class ThemeStudio(QDialog):
         layout.addLayout(bottom)
         QShortcut(QKeySequence("Ctrl+Z"), self, lambda: self._safely(self.undo))
 
+        self.detected = None        # STANDARD, MODDED or None: what the open EFI boots with
+        self._detect_picker()
         if window.doc:
             self.load_efi()
         self.refresh()
@@ -213,9 +225,44 @@ class ThemeStudio(QDialog):
         return QMessageBox.question(self, "Unsaved theme changes", "Discard your changes to this theme?") \
             == QMessageBox.StandardButton.Yes
 
+    # ---- which boot picker ----
+    def _detect_picker(self):
+        ws = self.window.workspace
+        try:
+            self.detected = modpicker.installed(ws.oc_dir) if ws else None
+        except OSError:
+            self.detected = None
+        self.picker_box.blockSignals(True)
+        self.picker_box.setCurrentIndex(int(self.detected == modpicker.MODDED))
+        self.picker_box.blockSignals(False)
+        self._describe_picker()
+
+    @property
+    def modded(self):
+        return self.picker_box.currentIndex() == 1
+
+    def _describe_picker(self):
+        if self.detected is None:
+            text = "No OpenCanopy.efi on an open EFI: choose which to preview."
+        else:
+            found = "your modded OpenCanopy" if self.detected == modpicker.MODDED else "standard OpenCanopy"
+            text = f"Detected on this EFI: {found}."
+            if self.modded != (self.detected == modpicker.MODDED):
+                text += " The preview differs; the VM test still boots what is on the EFI."
+        if self.modded:
+            text += " In the preview: ↓ boot options, Tab tools, Space show/hide."
+        self.picker_label.setText(text)
+
+    def _picker_changed(self):
+        self._describe_picker()
+        self.view.picker = None         # selection does not carry over between layouts
+        self.redraw()
+        self.view.setFocus()
+
     # ---- sources ----
     def load_efi(self, variant=None):
         ws = self.window.workspace
+        self._detect_picker()
         names = themes.list_themes(ws.oc_dir)
         self.theme_box.clear()
         for name in names:
@@ -304,9 +351,12 @@ class ThemeStudio(QDialog):
             return
         width, height = self._size()
         shown = picker.Picker(self.draft.folder, self.resources, self.root, width, height, self._scale(),
-                              tuple(n for n, box in self.examples.items() if box.isChecked()))
-        if self.view.picker:
-            shown.selected, shown.cursor = self.view.picker.selected, self.view.picker.cursor
+                              tuple(n for n, box in self.examples.items() if box.isChecked()), self.modded)
+        old = self.view.picker
+        if old:
+            for name in ("selected", "cursor", "hide_auxiliary", "drawer_focused", "drawer_hovered",
+                         "tool_selected", "tool_first", "menu"):
+                setattr(shown, name, getattr(old, name))
         self.view.set_picker(shown)
 
     def _thumbnail(self, data):

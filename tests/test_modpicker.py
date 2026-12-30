@@ -66,3 +66,33 @@ def test_missing_build_and_bad_releases(tmp_path, monkeypatch):
     for bad in ({"digest": ""}, {"browser_download_url": "https://example.com/y"}, {"name": "other.efi"}):
         with pytest.raises(ValueError):
             modpicker.parse_release({"assets": [dict(asset, **bad)]}, "1.0.8")
+
+
+def test_modded_preview(tmp_path):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtGui import QGuiApplication
+    from ocwb import picker
+    app = QGuiApplication.instance() or QGuiApplication([])
+    root = {"Misc": {"Tools": [{"Enabled": True, "Name": "Shell", "Auxiliary": True}],
+                     "Security": {"AllowSetDefault": False}, "Boot": {}}}
+    view = picker.Picker(tmp_path, None, root, 1280, 720, modded=True)
+    view.render()
+    assert [e.name for e in view.entries] == ["macOS", "Windows", "Linux", "Recovery"]
+    assert [e.name for e in view.tools] == ["Shell"]
+    view.key("down")
+    assert view.options() == picker.APPLE_OPTIONS[:-1] and view.menu == 0
+    view.key("up")
+    assert view.menu is None
+    for _ in range(4):
+        view.key("right")
+    assert view.drawer_focused and view.render().width() == 1280
+    view.key("left")
+    assert not view.drawer_focused
+    view.key("space")
+    assert not view.tools
+    view.key("space")
+    assert view.tools
+    standard = picker.Picker(tmp_path, None, root, 1280, 720)
+    assert len(standard.entries) == 5 and not standard.tools
+    assert app

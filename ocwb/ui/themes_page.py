@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QColorDialog, QFileDialog, QGroupBox, QHBoxLayout
                                QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from .. import checker, picker, themes
+from .. import modpicker, checker, picker, themes
 from .preview import PickerView, PreviewDialog
 
 NAME = Qt.ItemDataRole.UserRole
@@ -141,7 +141,8 @@ class ThemesPage(QWidget):
                                  else "#%02X%02X%02X" % color)
         folder = themes.theme_dir(self.ws.oc_dir, name) if name else None
         self.preview.set_picker(picker.Picker(
-            folder, self.ws.oc_dir / "Resources", self.window.doc.root, 960, 540) if folder else None)
+            folder, self.ws.oc_dir / "Resources", self.window.doc.root, 960, 540,
+            modded=modpicker.is_in_use(self.ws.oc_dir)) if folder else None)
         self.apply_button.setEnabled(bool(name))
         if not folder:
             self.problems.setText("No themes installed. Use “Import Resources” with a copy of "
@@ -156,7 +157,7 @@ class ThemesPage(QWidget):
     def open_preview(self):
         folder = self.folder()
         PreviewDialog(self, folder, self.ws.oc_dir / "Resources", self.window.doc.root,
-                      self.current()).exec()
+                      self.current(), modpicker.is_in_use(self.ws.oc_dir)).exec()
 
     def preview_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Preview theme", str(Path.home()), "Zip archives (*.zip)")
@@ -173,7 +174,7 @@ class ThemesPage(QWidget):
                 if not ok:
                     return
             PreviewDialog(self, found[labels.index(label)][0], self.ws.oc_dir / "Resources",
-                          self.window.doc.root, label).exec()
+                          self.window.doc.root, label, modpicker.is_in_use(self.ws.oc_dir)).exec()
 
     # ---- config ----
     def _edit_config(self, change):

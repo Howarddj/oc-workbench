@@ -32,6 +32,14 @@ def installed(oc_dir):
     return (MODDED if is_modded(path) else STANDARD) if path else None
 
 
+def is_in_use(oc_dir):
+    """True when this EFI has the modded picker. False if it cannot be read."""
+    try:
+        return installed(oc_dir) == MODDED
+    except OSError:
+        return False
+
+
 def parse_release(info, version, debug=False):
     name = f"OpenCanopy-{version}-{'DEBUG' if debug else 'RELEASE'}.efi"
     for asset in info.get("assets", []):

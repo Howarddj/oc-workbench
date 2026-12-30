@@ -90,6 +90,14 @@ The app looks for a new release when it starts (turn that off in the menu), or u
 ☰ → **Check for App Updates…**. It verifies the download's SHA-256 and updates the way it was installed:
 pacman, apt, dnf/zypper, AppImage or a plain binary. A copy run from source is updated with `git pull`.
 
+## Modded boot picker
+
+When the EFI's `OpenCanopy.efi` is the modded one from
+[Howarddj/OpenCorePkg](https://github.com/Howarddj/OpenCorePkg), the theme previews draw its layout: drives
+in the middle, tools in a drawer at the lower right and the boot options menu. Theme Studio has a
+**Boot picker** box to compare it with the standard layout. The test run always boots the picker that is
+on the EFI.
+
 ## Test run
 It needs QEMU and the OVMF firmware:
 

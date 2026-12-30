@@ -9,6 +9,11 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBox
 from .. import picker as engine
 
 
+PICKER_KEYS = {Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right", Qt.Key.Key_Up: "up",
+               Qt.Key.Key_Down: "down", Qt.Key.Key_Tab: "tab", Qt.Key.Key_Space: "space",
+               Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter"}
+
+
 class PickerView(QWidget):
     changed = Signal()
 
@@ -52,25 +57,39 @@ class PickerView(QWidget):
                 int((event.position().y() - target.y()) * self._image.height() / target.height()))
 
     def mouseMoveEvent(self, event):
-        if self.interactive and self._image is not None and self.picker.attributes & engine.ATTR_POINTER:
-            self.picker.cursor = self._screen_point(event)
-            self.redraw()
+        if self.interactive and self._image is not None:
+            point = self._screen_point(event)
+            moved = self.picker.hover(*point)
+            if self.picker.attributes & engine.ATTR_POINTER:
+                self.picker.cursor, moved = point, True
+            if moved:
+                self.redraw()
 
     def mousePressEvent(self, event):
         if self.interactive and self._image is not None:
             self.picker.click(*self._screen_point(event))
             self.redraw()
 
+    def event(self, event):
+        # Tab and, while a panel is open, Esc belong to the picker.
+        if self.interactive and self.picker and self.picker.modded and event.type() in (
+                event.Type.ShortcutOverride, event.Type.KeyPress):
+            key = event.key()
+            panel = self.picker.menu is not None or self.picker.drawer_focused
+            if key == Qt.Key.Key_Tab or (key == Qt.Key.Key_Escape and panel):
+                if event.type() == event.Type.KeyPress:
+                    self.picker.key("tab" if key == Qt.Key.Key_Tab else "esc")
+                    self.redraw()
+                event.accept()
+                return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
         if not self.interactive or not self.picker:
             return super().keyPressEvent(event)
         key = event.key()
-        if key == Qt.Key.Key_Left:
-            self.picker.select(self.picker.selected - 1)
-        elif key == Qt.Key.Key_Right:
-            self.picker.select(self.picker.selected + 1)
-        elif key == Qt.Key.Key_Space:
-            self.picker.show_auxiliary()
+        if key in PICKER_KEYS:
+            self.picker.key(PICKER_KEYS[key])
         elif Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
             self.picker.select(key - Qt.Key.Key_1)
         else:
@@ -81,11 +100,12 @@ class PickerView(QWidget):
 class PreviewDialog(QDialog):
     SIZES = ["1280×720", "1366×768", "1920×1080", "2560×1440", "2560×1600", "3840×2160"]
 
-    def __init__(self, parent, theme_dir, resources_dir, root, title):
+    def __init__(self, parent, theme_dir, resources_dir, root, title, modded=False):
         super().__init__(parent)
         self.setWindowTitle(f"Boot picker preview — {title}")
         self.resize(1100, 720)
         self.theme_dir, self.resources_dir, self.root = theme_dir, resources_dir, root
+        self.modded = modded
 
         layout = QVBoxLayout(self)
         self.bar = QWidget()
@@ -143,12 +163,15 @@ class PreviewDialog(QDialog):
         scale = choice or engine.auto_scale(self.root, height)
         self.view.set_picker(engine.Picker(
             self.theme_dir, self.resources_dir, self.root, width, height, scale,
-            tuple(n for n, box in self.examples.items() if box.isChecked())))
+            tuple(n for n, box in self.examples.items() if box.isChecked()), self.modded))
         self.view.setFocus()
 
     def _describe(self):
         picker = self.view.picker
-        notes = ["←/→ or click to select, Space shows hidden entries, F11 full screen, Esc closes.",
+        keys = ("Your modded picker: ↓ opens boot options, → past the last drive or Tab opens the tools, "
+                "Space shows and hides extra entries, F11 full screen." if picker.modded else
+                "←/→ or click to select, Space shows hidden entries, F11 full screen, Esc closes.")
+        notes = [keys,
                  "Disk entries are examples; custom Entries and Tools come from your config."]
         missing = picker.missing_required()
         if missing:
