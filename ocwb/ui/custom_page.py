@@ -116,6 +116,9 @@ class CustomPage(QWidget):
         layout.addWidget(self.daemon_tick)
         self.daemon_label = QLabel()
         layout.addWidget(self.daemon_label)
+        if not custom.daemon_supported():
+            self.daemon_tick.hide()
+            self.daemon_label.hide()
 
     def log(self, text):
         self.log_view.appendPlainText(text)
@@ -206,7 +209,7 @@ class CustomPage(QWidget):
                 keyboard = custom.RgbCheck("unknown", f"Couldn't check this computer's keyboard ({error}).")
             package = None
             rgb = releases.get("rgb")
-            if rgb and rgb.tag and not rgb.error:
+            if custom.daemon_supported() and rgb and rgb.tag and not rgb.error:
                 try:
                     package = custom.fetch_daemon(rgb, tempfile.mkdtemp(dir=folder))
                 except Exception as error:
@@ -217,7 +220,7 @@ class CustomPage(QWidget):
             self.releases, self.keyboard, self.daemon_pkg = result
             for release in self.releases.values():
                 self.log(f"{release.tool.repo}: " + (release.error or f"latest is {release.tag}"))
-            self.daemon_tick.setChecked(custom.daemon_state()[0] != "missing")
+            self.daemon_tick.setChecked(custom.daemon_supported() and custom.daemon_state()[0] != "missing")
             self._set_busy(False)
 
         self.log("Looking up the latest releases…")

@@ -11,6 +11,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from ocwb import appupdate, plistio, schema, system, updater, workspace  # noqa: E402
 from ocwb.efi import custom, installed  # noqa: E402
+import sys
+
+needs_sh = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+
 
 
 def make_efi(tmp_path):
@@ -42,6 +47,7 @@ def test_installed_tools(tmp_path):
     assert new["Misc"]["Tools"] == [] and files == ["Tools/OpenShell.efi"]
 
 
+@needs_sh
 @pytest.mark.parametrize("as_root", [False, True])
 def test_apply_changes(tmp_path, monkeypatch, as_root):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -129,6 +135,7 @@ def test_app_update_portable(tmp_path, monkeypatch):
         appupdate.download(update, tmp_path / "dl")
 
 
+@linux_only
 def test_app_update_package_is_checked_as_root(tmp_path, monkeypatch):
     package = tmp_path / "p.pkg.tar.zst"
     package.write_bytes(b"pkg")

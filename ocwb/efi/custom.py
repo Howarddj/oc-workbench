@@ -75,7 +75,8 @@ class InstallError(Exception):
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, env=system.host_env(), **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=system.host_env(),
+                          **system.no_window(), **kw)
 
 
 def sha256_file(path):
@@ -562,10 +563,48 @@ def _usb_ids_linux():
     return ids
 
 
+def _usb_ids_windows():
+    out = run([system.windows_program("powershell"), "-NoProfile", "-NonInteractive", "-Command",
+               "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+               "Where-Object { $_.InstanceId -match 'VID_048D&PID_' } | ForEach-Object { $_.InstanceId }"])
+    if out.returncode:
+        return None
+    ids = []
+    for m in re.finditer(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", out.stdout.upper()):
+        ids.append((int(m.group(1), 16), int(m.group(2), 16)))
+    return ids
+
+
+def _usb_ids_mac():
+    try:
+        out = run(["ioreg", "-p", "IOUSB", "-l", "-w0"])
+    except OSError:
+        return None
+    if out.returncode:
+        return None
+    return parse_ioreg(out.stdout)
+
+
+def parse_ioreg(text):
+    ids = []
+    for device in re.split(r"\+-o ", text):
+        found = dict(re.findall(r'"(idVendor|idProduct)" = (\d+)', device))
+        if len(found) == 2:
+            ids.append((int(found["idVendor"]), int(found["idProduct"])))
+    return ids
+
+
 def _model_name():
     try:
-        rd = lambda f: open(f"/sys/class/dmi/id/{f}").read().strip()
-        vendor, version, name = rd("sys_vendor"), rd("product_version"), rd("product_name")
+        if system.WINDOWS:
+            out = run([system.windows_program("powershell"), "-NoProfile", "-NonInteractive", "-Command",
+                       "$p = Get-CimInstance Win32_ComputerSystemProduct; \"$($p.Vendor)|$($p.Version)|$($p.Name)\""])
+            vendor, version, name = (out.stdout.strip().split("|") + ["", "", ""])[:3]
+        elif system.MACOS:
+            return run(["sysctl", "-n", "hw.model"]).stdout.strip()
+        else:
+            rd = lambda f: open(f"/sys/class/dmi/id/{f}").read().strip()
+            vendor, version, name = rd("sys_vendor"), rd("product_version"), rd("product_name")
         # Lenovo puts the marketing name (e.g. "LOQ 15APH8") in product_version and a type number in product_name.
         label = version if vendor.upper().startswith("LENOVO") and version else name
         return f"{vendor} {label}".strip()
@@ -576,7 +615,7 @@ def _model_name():
 def check_rgb_keyboard(extra_pid=None):
     """Is there a keyboard the RGB driver can drive on THIS computer? extra_pid: a pid= from the driver's Arguments."""
     model = _model_name()
-    ids = _usb_ids_linux()
+    ids = _usb_ids_windows() if system.WINDOWS else _usb_ids_mac() if system.MACOS else _usb_ids_linux()
     on = f" on this computer ({model})" if model else " on this computer"
     if ids is None:
         return RgbCheck("unknown", "Couldn't check this computer's keyboard.", model)

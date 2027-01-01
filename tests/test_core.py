@@ -14,6 +14,10 @@ from PySide6.QtGui import QColor, QImage  # noqa: E402
 
 from ocwb import checker, plistio, schema, snapshot, system, themes, updater, workspace  # noqa: E402
 from ocwb.document import Document  # noqa: E402
+import sys
+
+needs_sh = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+
 
 
 def sample():
@@ -138,6 +142,7 @@ def test_workspace_save_and_backup(tmp_path, monkeypatch):
     assert not list(oc.glob(".ocwb*"))
 
 
+@needs_sh
 def test_privileged_scripts(tmp_path, monkeypatch):
     """Run the exact root shell scripts, without root, through the same code path."""
     import subprocess
@@ -395,6 +400,7 @@ def test_update_apply_and_roll_back(tmp_path, monkeypatch):
         updater.apply(plan, ws)
 
 
+@needs_sh
 def test_install_tree_as_root(tmp_path, monkeypatch):
     oc = tmp_path / "esp" / "EFI" / "OC"
     oc.mkdir(parents=True)
