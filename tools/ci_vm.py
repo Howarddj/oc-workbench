@@ -10,6 +10,13 @@ from ocwb import plistio, updater, vm
 
 URL = "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip"
 
+qemu = vm.find_qemu()
+print(f"QEMU: {qemu}, firmware: {qemu and vm.find_firmware(qemu)}")
+if sys.platform == "win32":      # show where the installer really put the files
+    for found in Path("C:/Program Files/qemu").glob("**/*"):
+        if found.name.startswith(("edk2-", "qemu-system-x86_64")):
+            print(" ", found)
+
 with tempfile.TemporaryDirectory() as temp:
     efi = Path(temp) / "EFI"
     if len(sys.argv) > 1:               # an EFI folder you already have
