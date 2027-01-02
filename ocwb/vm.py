@@ -59,14 +59,37 @@ def find_qemu():
     return next((str(p) for p in places if p.is_file()), None)
 
 
+def blank_variables():
+    """An empty UEFI variable store for the 4 MB OVMF build, the same as edk2's OVMF_VARS_4M.fd."""
+    store = bytearray(b"\xff" * 0x84000)
+    header = bytes.fromhex(            # firmware volume header, then the variable store header
+        "000000000000000000000000000000008d2bf1ff96768b4ca9852747075b4f50"
+        "00400800000000005f465648fffe04004800afb8000000028400000000100000"
+        "0000000000000000782cf3aa7b949a43a1802e144ec37792b8ff03005afe0000"
+        "00000000")
+    store[:len(header)] = header
+    working = bytes.fromhex(           # fault tolerant write: working block header
+        "2b29589e687c7d49a0ce6500fd9f1b952caf2c64feffffffe00f000000000000")
+    store[0x41000:0x41000 + len(working)] = working
+    return bytes(store)
+
+
 def find_firmware(qemu=None):
-    """OVMF from the distribution, or the copy that ships with QEMU on Windows and macOS."""
+    """(code, variables): OVMF from the distribution, or the copy that ships with QEMU.
+
+    variables is None when QEMU ships no template, as on Windows.
+    """
     pairs = list(FIRMWARE)
     if qemu:
         folder = Path(os.path.realpath(qemu)).parent
         pairs += [(str(s / "edk2-x86_64-code.fd"), str(s / "edk2-i386-vars.fd"))
                   for s in (folder / "share", folder.parent / "share" / "qemu")]
-    return next(((c, v) for c, v in pairs if os.path.isfile(c) and os.path.isfile(v)), None)
+    found = next(((c, v) for c, v in pairs if os.path.isfile(c) and os.path.isfile(v)), None)
+    if found:
+        return found
+    # Only the 4 MB build matches blank_variables().
+    return next(((c, None) for c, _ in pairs if c.endswith("edk2-x86_64-code.fd")
+                 and os.path.isfile(c) and os.path.getsize(c) == 0x37C000), None)
 
 
 def acceleration():
@@ -168,7 +191,10 @@ class Machine:
         self.replies, self.connected, self.process = queue.Queue(), False, None
         try:
             self.notes = build_disks(work, oc_dir, root, theme, resolution)
-            shutil.copyfile(firmware[1], work / "vars.fd")
+            if firmware[1]:
+                shutil.copyfile(firmware[1], work / "vars.fd")
+            else:
+                (work / "vars.fd").write_bytes(blank_variables())
             shutil.copyfile(firmware[0], work / "code.fd")
             self.serial = work / "serial.log"
             self.errors = work / "qemu.log"

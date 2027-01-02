@@ -1,14 +1,15 @@
 """Windows and macOS behaviour that can be checked anywhere."""
 import shlex
 import subprocess
-
-from ocwb import appupdate, system
-from ocwb.efi import custom
-import pytest
 import sys
+from pathlib import Path
+
+import pytest
+
+from ocwb import appupdate, system, vm
+from ocwb.efi import custom
 
 needs_sh = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
-
 
 
 def test_parse_diskutil():
@@ -55,3 +56,11 @@ def test_replace_exe(tmp_path):
     appupdate._replace_exe(new, old)
     assert old.read_bytes() == b"new"
     assert (tmp_path / "app.exe.old").read_bytes() == b"old"
+
+
+def test_blank_variables_match_edk2():
+    store = vm.blank_variables()
+    assert len(store) == 0x84000 and store[0x28:0x2C] == b"_FVH"
+    template = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
+    if template.is_file():
+        assert store == template.read_bytes()

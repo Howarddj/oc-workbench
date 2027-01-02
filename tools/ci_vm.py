@@ -31,15 +31,17 @@ with tempfile.TemporaryDirectory() as temp:
         root = plistio.loads((package / "Docs" / "Sample.plist").read_bytes())
     machine = vm.Machine(efi / "OC", root)
     try:
-        shot = None
-        for _ in range(60):
+        shot, booted = None, False
+        for _ in range(240):        # slow without hardware acceleration
             time.sleep(1)
             shot = machine.screen()
-            if shot and shot.is_file() and shot.stat().st_size > 1000:
+            # OpenCore switches to the screen size asked for; QEMU's placeholder is 640x480.
+            if machine.running and shot and shot.is_file() and shot.stat().st_size > 2_000_000:
+                booted = True
                 break
-        if not (machine.running and shot and shot.is_file()):
-            sys.exit("No screenshot from the virtual machine:\n" + machine.log()[-3000:])
-        print(f"QEMU ran, accelerated={machine.accelerated}, screenshot {shot.stat().st_size} bytes")
+        if not booted:
+            sys.exit("The virtual machine did not reach a picture:\n" + machine.log()[-3000:])
+        print(f"QEMU booted, accelerated={machine.accelerated}, screenshot {shot.stat().st_size} bytes")
         if len(sys.argv) > 2:
             time.sleep(15)
             shutil.copyfile(machine.screen(), sys.argv[2])
