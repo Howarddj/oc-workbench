@@ -44,6 +44,12 @@ def ssl_context():
     cafile = next((c for c in CA_FILES if os.path.isfile(c)), None)
     if cafile:                  # the bundled Python may look for certificates elsewhere
         context.load_verify_locations(cafile)
+    if system.WINDOWS or system.MACOS:      # a fresh Windows may not have GitHub's root yet
+        try:
+            import certifi
+            context.load_verify_locations(certifi.where())
+        except ImportError:
+            pass
     return context
 
 
@@ -137,6 +143,26 @@ def _record_file():
     return workspace.state_dir() / "installed.json"
 
 
+def ocvalidate_name():
+    return "ocvalidate.exe" if system.WINDOWS else "ocvalidate" if system.MACOS else "ocvalidate.linux"
+
+
+def _booted_version():
+    """The opencore-version variable of the running system, or ''."""
+    if system.MACOS:
+        try:
+            result = system.run(["nvram", "4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version"], timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return result.stdout.split("\t")[-1].strip().replace("%00", "") if result.returncode == 0 else ""
+    for variable in EFIVARS.glob("opencore-version-4d1fda02-*"):
+        try:
+            return variable.read_bytes()[4:].decode("ascii", "replace").strip("\0")
+        except OSError:
+            continue
+    return ""
+
+
 def installed_version(oc_dir):
     """(version or '', how we know it)."""
     core = Path(oc_dir) / "OpenCore.efi"
@@ -147,14 +173,9 @@ def installed_version(oc_dir):
                 return known, "installed by this app"
         except (OSError, ValueError):
             pass
-    for variable in EFIVARS.glob("opencore-version-4d1fda02-*"):
-        try:
-            text = variable.read_bytes()[4:].decode("ascii", "replace").strip("\0")
-        except OSError:
-            continue
-        parts = text.split("-")
-        if len(parts) > 1 and parts[1].isdigit():
-            return ".".join(parts[1]), "reported by the OpenCore this PC booted with"
+    parts = _booted_version().split("-")
+    if len(parts) > 1 and parts[1].isdigit():
+        return ".".join(parts[1]), "reported by the OpenCore this PC booted with"
     return "", "compare the files to find out"
 
 
@@ -297,21 +318,20 @@ def make_plan(package, ws, version, picker=None):
 
 def validate(plan):
     """Run the release's own ocvalidate on the new config."""
-    tool = plan.package / "Utilities" / "ocvalidate" / "ocvalidate.linux"
+    tool = plan.package / "Utilities" / "ocvalidate" / ocvalidate_name()
     if not tool.is_file():
-        plan.validation = "This release has no ocvalidate for Linux; the config was not checked."
+        plan.validation = "This release has no ocvalidate for this system; the config was not checked."
         return
     tool.chmod(0o755)
-    with tempfile.NamedTemporaryFile(suffix=".plist") as f:
-        f.write(plan.config or plan.old_config)
-        f.flush()
+    with tempfile.TemporaryDirectory() as folder:
+        config = Path(folder) / "config.plist"
+        config.write_bytes(plan.config or plan.old_config)
         try:
-            run = subprocess.run([str(tool), f.name], capture_output=True, text=True, timeout=60,
-                                 env=system.host_env())
+            run = system.run([str(tool), str(config)])
         except (OSError, subprocess.TimeoutExpired) as error:
             plan.validation = f"ocvalidate could not run: {error}"
             return
-    plan.validation = (run.stdout + run.stderr).strip().replace(f.name, plan.config_name)
+    plan.validation = (run.stdout + run.stderr).strip().replace(str(config), plan.config_name)
     plan.valid = run.returncode == 0
 
 

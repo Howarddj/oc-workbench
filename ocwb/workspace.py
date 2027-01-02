@@ -9,8 +9,13 @@ from . import system
 
 
 def state_dir():
-    base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-    return Path(base) / "oc-workbench"
+    """Where backups are kept."""
+    base = os.environ.get("XDG_STATE_HOME")
+    if not base and system.WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
+    elif not base and system.MACOS:
+        base = Path.home() / "Library/Application Support"
+    return Path(base or Path.home() / ".local/state") / "oc-workbench"
 
 
 def find_config(path):
@@ -32,7 +37,7 @@ class Workspace:
     """oc_dir is where we read; real_dir is where changes must end up.
 
     They differ when the ESP is only readable by root: we then work on a copy
-    and push each change back with pkexec.
+    and push each change back as root (pkexec, or the macOS password prompt).
     """
 
     def __init__(self, path):
@@ -48,6 +53,8 @@ class Workspace:
             self._open_privileged(path)
 
     def _open_privileged(self, path):
+        if system.WINDOWS:
+            system.run_root("")         # explains how to get the rights
         self._temp = tempfile.TemporaryDirectory(prefix="ocwb-")
         staged = Path(self._temp.name) / "OC"
         is_file = path.suffix.lower() == ".plist"
@@ -55,7 +62,7 @@ class Workspace:
             'if [ "$4" = 1 ]; then src=$(dirname -- "$1"); else src=$1\n'
             ' for c in "$1/EFI/OC" "$1/OC" "$1"; do [ -f "$c/config.plist" ] && { src=$c; break; }; done; fi\n'
             '[ -f "$src/config.plist" ] || [ "$4" = 1 ] || { echo "No config.plist found there" >&2; exit 3; }\n'
-            'cp -r -- "$src" "$2"; printf %s "$src" > "$2.src"; chown -R "$3" "$2" "$2.src"\n'
+            'cp -R -- "$src" "$2"; printf %s "$src" > "$2.src"; chown -R "$3" "$2" "$2.src"\n'
             # The test run also needs the loader that sits next to the OC folder.
             'boot=$(dirname -- "$src")/BOOT/BOOTx64.efi\n'
             'if [ "$4" != 1 ] && [ -f "$boot" ]; then d=$(dirname -- "$2")/BOOT; mkdir -p -- "$d";'
@@ -133,7 +140,7 @@ class Workspace:
         if not self._needs_root():
             shutil.copytree(source, real, dirs_exist_ok=True, copy_function=shutil.copyfile)
         else:
-            system.run_root('mkdir -p -- "$2"; cp -r -- "$1/." "$2/"; sync', source, real)
+            system.run_root('mkdir -p -- "$2"; cp -R -- "$1/." "$2/"; sync', source, real)
         if self.privileged:
             shutil.copytree(source, self.oc_dir / relative, dirs_exist_ok=True,
                             copy_function=shutil.copyfile)
@@ -154,9 +161,9 @@ class Workspace:
         if not self._needs_root() and (not boot.is_dir() or os.access(loader, os.W_OK)):
             copy(self.real_dir)
         else:
-            system.run_root('if [ -d "$1/OC" ]; then cp -r -- "$1/OC/." "$2/"; fi\n'
+            system.run_root('if [ -d "$1/OC" ]; then cp -R -- "$1/OC/." "$2/"; fi\n'
                             'if [ -d "$1/BOOT" ]; then d=$(dirname -- "$2")/BOOT; mkdir -p -- "$d";'
-                            ' cp -r -- "$1/BOOT/." "$d/"; fi; sync', efi_tree, self.real_dir)
+                            ' cp -R -- "$1/BOOT/." "$d/"; fi; sync', efi_tree, self.real_dir)
         if self.privileged:
             copy(self.oc_dir)
 

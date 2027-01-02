@@ -1,6 +1,6 @@
 # OC Workbench
 
-Edit OpenCore's `config.plist` and OpenCanopy themes on Linux.
+Edit OpenCore's `config.plist` and OpenCanopy themes on Linux, Windows and macOS.
 Settings help and templates match **OpenCore 1.0.8**.
 
 ## Install
@@ -13,16 +13,34 @@ Pick the file for your distro from the Releases page (or the workflow's artifact
 | Fedora | `.rpm` | `sudo dnf install ./oc-workbench-*.rpm` |
 | openSUSE | `.rpm` | `sudo zypper install ./oc-workbench-*.rpm` |
 | Any | `.AppImage` | `chmod +x *.AppImage && ./oc-workbench-*.AppImage` |
-| Any | `.tar.gz` | unpack, then `./install.sh` |
+| Any | `.tar.gz` | unpack, then `./install.sh` (your user only, no root; `--uninstall` removes it) |
 
 x86_64 needs glibc 2.28 or newer. aarch64 needs glibc 2.39 or newer.
 There is no Flatpak: its sandbox gets in the way of mounting and writing EFI partitions.
 
+### Windows and macOS
+
+| System | File | Install |
+|---|---|---|
+| Windows 10 and 11 (x86_64) | `-windows-x86_64.exe` | just run it |
+| macOS 12 or newer, Apple silicon | `-macos-arm64.zip` | unpack, move *OC Workbench* to Applications |
+| macOS 12 or newer, Intel | `-macos-x86_64.zip` | the same |
+
+The builds are not code-signed. The first time, Windows SmartScreen needs **More info → Run anyway**, and
+macOS needs **System Settings → Privacy & Security → Open Anyway**.
+
+**EFI partitions:** *Open → Find EFI Partitions* on Windows restarts the app as administrator and gives the
+partition a drive letter until you quit. On macOS you are asked for your password to mount and to write.
+
+**Test run:** install QEMU (`winget install SoftwareFreedomConservancy.QEMU`, or `brew install qemu`). It
+brings its own firmware. It is slower than on Linux except on Intel Macs. The l5prgbd service is Linux only.
+
 ## Build
     packaging/build.sh           # the program, in dist/oc-workbench (needs uv)
-    packaging/make_packages.sh   # packages, in dist/release/
+    packaging/make_packages.sh   # Linux packages, in dist/release/
+    packaging/make_desktop.sh    # Windows .exe or macOS .zip, in dist/release/
 
-Pushing to `main` builds both architectures on GitHub. Pushing a tag such as `v1.3.0`
+Pushing to `main` builds every system on GitHub. Pushing a tag such as `v1.3.0`
 also publishes a release.
 
 If it does not start on an X11 session, install the one library desktops sometimes lack:
@@ -76,7 +94,7 @@ SHA-256 and shows exactly what will change. You can also pick a release `.zip` y
 
 The **Installed Tools** tab lists what is in `EFI/OC/Tools` and what `Misc → Tools` points to. You can
 disable a tool (it leaves the boot picker), enable it again, or delete its file and entry. Deleted files
-and the previous config.plist are kept in `~/.local/state/oc-workbench`.
+and the previous config.plist are kept in the backup folder (see *Good to know*).
 
 ## Custom EFI tools
 
@@ -88,7 +106,7 @@ Option Manager from their GitHub releases, checking SHA-256 sums. It was taken f
 
 The app looks for a new release when it starts (turn that off in the menu), or use
 ☰ → **Check for App Updates…**. It verifies the download's SHA-256 and updates the way it was installed:
-pacman, apt, dnf/zypper, AppImage or a plain binary. A copy run from source is updated with `git pull`.
+pacman, apt, dnf/zypper, AppImage a plain binary, the Windows `.exe` or the macOS app. A copy run from source is updated with `git pull`.
 
 ## Modded boot picker
 
@@ -118,7 +136,9 @@ in the list are empty stand-ins. It needs an x86_64 computer to be quick.
 
 ## Good to know
 * **Keep a bootable USB with a working EFI before changing the one you boot from.**
-* Every save backs up the previous config to `~/.local/state/oc-workbench/backups` (last 50).
+* Every save backs up the previous config to `backups` in the backup folder (last 50):
+  `~/.local/state/oc-workbench` on Linux, `%LOCALAPPDATA%\oc-workbench` on Windows and
+  `~/Library/Application Support/oc-workbench` on macOS.
 * XML comments (`<!-- -->`) are not kept. `#WARNING` keys and `Comment` fields are.
 * Imports and deletions on the Themes page are written immediately; config changes wait for **Save**.
 * A vaulted EFI must be re-signed after any change.

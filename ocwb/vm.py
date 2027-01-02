@@ -5,10 +5,12 @@ The EFI folder is copied to a temporary directory and only that copy is changed.
 import copy
 import json
 import os
+import platform
+import queue
 import shutil
-import socket
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -35,12 +37,68 @@ SYSTEMS = [("mac", "System/Library/CoreServices/boot.efi", "macOS (stand-in)", "
 LIMIT = 450 * 1024 * 1024        # QEMU's virtual FAT disk holds about 500 MB
 
 
+if system.MACOS:
+    INSTALL_HELP = ("The test run needs QEMU. Install Homebrew (brew.sh), then run:\n\n"
+                    "  brew install qemu")
+elif system.WINDOWS:
+    INSTALL_HELP = ("The test run needs QEMU. Install it from qemu.org/download, or run:\n\n"
+                    "  winget install SoftwareFreedomConservancy.QEMU")
+
+
 def find_qemu():
-    return shutil.which("qemu-system-x86_64")
+    found = shutil.which("qemu-system-x86_64")
+    if found:
+        return found
+    # Apps started from Finder or Explorer often have a short PATH.
+    if system.WINDOWS:
+        places = [Path(os.environ.get(v) or "C:/Program Files") / "qemu" / "qemu-system-x86_64.exe"
+                  for v in ("ProgramFiles", "ProgramW6432")]
+    else:
+        places = [Path(p) / "qemu-system-x86_64" for p in ("/opt/homebrew/bin", "/usr/local/bin",
+                                                           "/opt/local/bin")]
+    return next((str(p) for p in places if p.is_file()), None)
 
 
-def find_firmware():
-    return next(((c, v) for c, v in FIRMWARE if os.path.isfile(c) and os.path.isfile(v)), None)
+def blank_variables():
+    """An empty UEFI variable store for the 4 MB OVMF build, the same as edk2's OVMF_VARS_4M.fd."""
+    store = bytearray(b"\xff" * 0x84000)
+    header = bytes.fromhex(            # firmware volume header, then the variable store header
+        "000000000000000000000000000000008d2bf1ff96768b4ca9852747075b4f50"
+        "00400800000000005f465648fffe04004800afb8000000028400000000100000"
+        "0000000000000000782cf3aa7b949a43a1802e144ec37792b8ff03005afe0000"
+        "00000000")
+    store[:len(header)] = header
+    working = bytes.fromhex(           # fault tolerant write: working block header
+        "2b29589e687c7d49a0ce6500fd9f1b952caf2c64feffffffe00f000000000000")
+    store[0x41000:0x41000 + len(working)] = working
+    return bytes(store)
+
+
+def find_firmware(qemu=None):
+    """(code, variables): OVMF from the distribution, or the copy that ships with QEMU.
+
+    variables is None when QEMU ships no template, as on Windows.
+    """
+    pairs = list(FIRMWARE)
+    if qemu:
+        folder = Path(os.path.realpath(qemu)).parent
+        pairs += [(str(s / "edk2-x86_64-code.fd"), str(s / "edk2-i386-vars.fd"))
+                  for s in (folder / "share", folder.parent / "share" / "qemu")]
+    found = next(((c, v) for c, v in pairs if os.path.isfile(c) and os.path.isfile(v)), None)
+    if found:
+        return found
+    # Only the 4 MB build matches blank_variables().
+    return next(((c, None) for c, _ in pairs if c.endswith("edk2-x86_64-code.fd")
+                 and os.path.isfile(c) and os.path.getsize(c) == 0x37C000), None)
+
+
+def acceleration():
+    """(QEMU arguments, hardware accelerated)."""
+    if system.LINUX and os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return ["-accel", "kvm", "-cpu", "host"], True
+    if system.MACOS and platform.machine() == "x86_64":
+        return ["-accel", "hvf", "-cpu", "host"], True
+    return ["-accel", "tcg", "-cpu", "max"], False
 
 
 def test_config(root, resolution=None):
@@ -121,46 +179,48 @@ def build_disks(work, oc_dir, root, theme=None, resolution=None):
 
 
 class Machine:
-    """One running QEMU, controlled over its QMP socket."""
+    """One running QEMU, controlled with QMP over its standard input and output."""
 
     def __init__(self, oc_dir, root, theme=None, resolution=None):
-        qemu, firmware = find_qemu(), find_firmware()
+        qemu = find_qemu()
+        firmware = qemu and find_firmware(qemu)
         if not qemu or not firmware:
             raise FileNotFoundError(INSTALL_HELP)
         self._temp = tempfile.TemporaryDirectory(prefix="ocwb-vm-")
         work = Path(self._temp.name)
-        self.sock, self.buffer, self.process = None, b"", None
+        self.replies, self.connected, self.process = queue.Queue(), False, None
         try:
             self.notes = build_disks(work, oc_dir, root, theme, resolution)
-            shutil.copyfile(firmware[1], work / "vars.fd")
+            if firmware[1]:
+                shutil.copyfile(firmware[1], work / "vars.fd")
+            else:
+                (work / "vars.fd").write_bytes(blank_variables())
+            shutil.copyfile(firmware[0], work / "code.fd")
             self.serial = work / "serial.log"
             self.errors = work / "qemu.log"
             self.shot = work / "screen.ppm"
-            self.address = str(work / "qmp.sock")
             width, height = resolution or (1920, 1080)
             args = [
                 qemu, "-machine", "q35", "-m", "1024", "-smp", "2", "-display", "none",
                 "-nodefaults", "-no-user-config", "-nic", "none",
-                "-drive", f"if=pflash,format=raw,readonly=on,file={firmware[0]}",
-                "-drive", f"if=pflash,format=raw,file={work / 'vars.fd'}",
+                "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
+                "-drive", "if=pflash,format=raw,file=vars.fd",
                 "-device", f"VGA,xres={width},yres={height},vgamem_mb=64",
                 "-device", "qemu-xhci", "-device", "usb-kbd",
-                "-drive", f"if=none,id=esp,format=raw,file=fat:rw:{work / 'esp'}",
+                "-drive", "if=none,id=esp,format=raw,file=fat:rw:esp",
                 "-device", "ide-hd,drive=esp,bus=ide.0,bootindex=1",
-                "-serial", f"file:{self.serial}",
-                "-qmp", f"unix:{self.address},server=on,wait=off",
+                "-serial", "file:serial.log",
+                "-qmp", "stdio",      # pipes: works everywhere, and nobody else can connect
             ]
             for port, (disk, *_) in enumerate(SYSTEMS, 1):
-                args += ["-drive", f"if=none,id={disk},format=raw,file=fat:rw:{work / disk}",
+                args += ["-drive", f"if=none,id={disk},format=raw,file=fat:rw:{disk}",
                          "-device", f"ide-hd,drive={disk},bus=ide.{port}"]
-            if os.access("/dev/kvm", os.R_OK | os.W_OK):
-                args += ["-accel", "kvm", "-cpu", "host"]
-                self.accelerated = True
-            else:
-                args += ["-accel", "tcg", "-cpu", "max"]
-                self.accelerated = False
+            accel, self.accelerated = acceleration()
+            args += accel
             with open(self.errors, "wb") as log:
-                self.process = subprocess.Popen(args, stdout=log, stderr=log, env=system.host_env())
+                self.process = subprocess.Popen(args, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                stderr=log, env=system.host_env(), **system.no_window())
+            threading.Thread(target=self._pump, args=(self.process.stdout,), daemon=True).start()
         except Exception:
             self.close()
             raise
@@ -169,37 +229,41 @@ class Machine:
     def running(self):
         return self.process is not None and self.process.poll() is None
 
-    def _connect(self):
-        if self.sock:
-            return True
-        if not os.path.exists(self.address):
-            return False
-        sock = socket.socket(socket.AF_UNIX)
-        sock.settimeout(2)
+    def _pump(self, stream):
+        """Read QEMU's replies in the background, so waiting for one can time out."""
         try:
-            sock.connect(self.address)
-        except OSError:
-            sock.close()
+            for line in stream:
+                self.replies.put(line)
+        except (OSError, ValueError):
+            pass
+        self.replies.put(b"")
+
+    def _connect(self):
+        if self.connected:
+            return True
+        try:
+            self._read(0.05)            # greeting
+        except TimeoutError:
             return False
-        self.sock = sock
-        self._read()                    # greeting
         self.command("qmp_capabilities")
+        self.connected = True
         return True
 
-    def _read(self):
-        while b"\n" not in self.buffer:
-            chunk = self.sock.recv(65536)
-            if not chunk:
-                raise OSError("The virtual machine closed the connection.")
-            self.buffer += chunk
-        line, self.buffer = self.buffer.split(b"\n", 1)
+    def _read(self, timeout=5):
+        try:
+            line = self.replies.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError("The virtual machine is not answering.") from None
+        if not line:
+            raise OSError("The virtual machine closed the connection.")
         return json.loads(line)
 
     def command(self, name, **arguments):
         message = {"execute": name}
         if arguments:
             message["arguments"] = arguments
-        self.sock.sendall(json.dumps(message).encode() + b"\n")
+        self.process.stdin.write(json.dumps(message).encode() + b"\n")
+        self.process.stdin.flush()
         while True:
             reply = self._read()
             if "error" in reply:
@@ -231,9 +295,6 @@ class Machine:
         return "".join(c for c in text if c in "\n\t" or c >= " ")[-60000:]
 
     def close(self):
-        if self.sock:
-            self.sock.close()
-            self.sock = None
         if self.running:
             self.process.terminate()
             try:
@@ -241,4 +302,10 @@ class Machine:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        if self.process:
+            for stream in (self.process.stdin, self.process.stdout):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
         self._temp.cleanup()

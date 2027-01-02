@@ -36,8 +36,18 @@ def parse_version(text):
 
 
 def program():
-    """The file that has to be replaced or reinstalled."""
-    return os.environ.get("APPIMAGE") or os.path.realpath(sys.executable)
+    """The file (or, on macOS, the .app bundle) that has to be replaced or reinstalled."""
+    path = os.environ.get("APPIMAGE") or os.path.realpath(sys.executable)
+    if system.MACOS and ".app/Contents/MacOS/" in path:
+        return path[:path.index(".app/Contents/MacOS/") + 4]
+    return path
+
+
+def architecture():
+    machine = platform.machine()
+    if system.WINDOWS:
+        return {"AMD64": "x86_64", "ARM64": "arm64"}.get(machine, machine)
+    return machine
 
 
 def _owns(command, path):
@@ -50,9 +60,13 @@ def _owns(command, path):
 
 
 def kind():
-    """How this copy was installed: source, appimage, pacman, deb, rpm or portable."""
+    """How this copy was installed: source, windows, macos, appimage, pacman, deb, rpm or portable."""
     if not getattr(sys, "frozen", False):
         return "source"
+    if system.WINDOWS:
+        return "windows"
+    if system.MACOS:
+        return "macos"
     if os.environ.get("APPIMAGE"):
         return "appimage"
     path = program()
@@ -64,8 +78,10 @@ def kind():
 
 
 def asset_name(version, how, machine=None):
-    arch = machine or platform.machine()
-    return {"appimage": f"oc-workbench-{version}-{arch}.AppImage",
+    arch = machine or architecture()
+    return {"windows": f"oc-workbench-{version}-windows-{arch}.exe",
+            "macos": f"oc-workbench-{version}-macos-{arch}.zip",
+            "appimage": f"oc-workbench-{version}-{arch}.AppImage",
             "pacman": f"oc-workbench-{version}-1-{arch}.pkg.tar.zst",
             "rpm": f"oc-workbench-{version}-1.{arch}.rpm",
             "deb": f"oc-workbench_{version}_{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(arch, arch)}.deb",
@@ -145,11 +161,59 @@ def _replace(source, target):
         system.run_root('install -m755 -- "$1" "$2.new"; mv -f -- "$2.new" "$2"', source, target)
 
 
+def _replace_exe(source, target):
+    """Windows will not overwrite a running program, but it lets it be renamed."""
+    target = Path(target)
+    new, old = target.with_name(target.name + ".new"), target.with_name(target.name + ".old")
+    shutil.copyfile(source, new)
+    old.unlink(missing_ok=True)
+    os.replace(target, old)
+    try:
+        os.replace(new, target)
+    except OSError:
+        os.replace(old, target)
+        raise
+
+
+def _replace_bundle(archive, target):
+    """Unpack the new .app beside nothing, then swap it for the old one."""
+    target = Path(target)
+    with tempfile.TemporaryDirectory() as folder:
+        # ditto keeps the links and permissions inside the bundle; zipfile would not.
+        if system.run(["ditto", "-x", "-k", str(archive), folder], timeout=300).returncode:
+            raise ValueError("The download could not be unpacked.")
+        bundles = list(Path(folder).glob("*.app"))
+        if len(bundles) != 1:
+            raise ValueError("The download does not contain the app.")
+        swap = ('rm -rf -- "$2.new" "$2.old"; cp -R "$1" "$2.new"; mv -- "$2" "$2.old"; '
+                'mv -- "$2.new" "$2" || { mv -- "$2.old" "$2"; exit 1; }; rm -rf -- "$2.old"')
+        if os.access(target.parent, os.W_OK) and os.access(target, os.W_OK):
+            result = system.run(["/bin/sh", "-c", "set -e\n" + swap, "ocwb", str(bundles[0]), str(target)],
+                                timeout=300)
+            if result.returncode:
+                raise OSError(result.stderr.strip())
+        else:
+            system.run_root(swap, bundles[0], target)
+
+
+def clean_up():
+    """Windows: remove the previous program left behind by an update."""
+    if system.WINDOWS and getattr(sys, "frozen", False):
+        try:
+            Path(program() + ".old").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def install(update, path, how, target=None):
     """Install a verified download. Returns the program to start afterwards."""
     target = target or program()
     if how in PACKAGES:
         system.run_root(_VERIFY + _INSTALL[how], path, update.sha256, update.asset)
+    elif how == "windows":
+        _replace_exe(path, target)
+    elif how == "macos":
+        _replace_bundle(path, target)
     elif how == "appimage":
         _replace(path, target)
     elif how == "portable":
@@ -171,4 +235,6 @@ def restart(path, arguments=()):
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"      # a fresh program, not a child of this one
     for name in ("APPIMAGE", "APPDIR", "ARGV0"):
         env.pop(name, None)
-    subprocess.Popen([str(path), *arguments], env=env, start_new_session=True, close_fds=True)
+    command = ["open", "-n", str(path), "--args", *arguments] if str(path).endswith(".app") \
+        else [str(path), *arguments]
+    subprocess.Popen(command, env=env, start_new_session=True, close_fds=True)

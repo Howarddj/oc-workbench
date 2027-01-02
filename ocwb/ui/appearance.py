@@ -64,7 +64,10 @@ def system_is_dark():
     return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
 
 
-def system_accent():
+def system_accent(native=None):
+    """native: the accent Qt reported before the style changed (used on Windows and macOS)."""
+    if not system.LINUX and native is not None and native.isValid():
+        return native
     numbers = re.findall(r"\d+\.\d+", _portal("accent-color"))
     if len(numbers) == 3 and all(0 <= float(n) <= 1 for n in numbers):
         return QColor.fromRgbF(*map(float, numbers))
@@ -112,6 +115,7 @@ class Appearance(QObject):
             self._monitor.readyReadStandardOutput.connect(self._changed)
             self._monitor.start("gdbus", ["monitor", *PORTAL])
             app.aboutToQuit.connect(self.stop)
+        self.native_accent = app.palette().color(QPalette.ColorRole.Accent)
         app.setStyle("Fusion")
         self.apply()
 
@@ -133,7 +137,7 @@ class Appearance(QObject):
 
     def apply(self):
         dark = system_is_dark() if self.mode == "system" else self.mode == "dark"
-        self.app.setPalette(palette(dark, system_accent()))
+        self.app.setPalette(palette(dark, system_accent(self.native_accent)))
         self.app.setStyleSheet(
             "QTreeWidget::item { padding: 4px 0; }"
             "QListWidget#sidebar { border: none; }"

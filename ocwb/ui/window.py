@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
                                QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
                                QStackedWidget, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import OPENCORE_VERSION, __version__, appupdate, plistio, schema, snapshot, system, workspace
+from .. import OPENCORE_VERSION, __version__, appupdate, plistio, schema, snapshot, system, updater, workspace
 from ..document import Document
 from .app_update import AppUpdateDialog
 from .converter import ConverterDialog
@@ -277,10 +277,28 @@ class Window(QMainWindow):
         if path:
             self.open_path(path)
 
+    def _restart_as_admin(self):
+        if QMessageBox.question(
+                self, "Find EFI partitions",
+                "Windows only shows EFI partitions to an administrator. Restart OC Workbench as "
+                "administrator?") != QMessageBox.StandardButton.Yes:
+            return
+        if system.restart_as_admin(["--open-efi"]):
+            self.doc = None                 # unsaved changes were already confirmed
+            self.close()
+        else:
+            self.status("Administrator rights were refused.")
+
+    def open_efi(self):
+        self.find_efi()
+
     def find_efi(self):
         if not self._confirm_discard():
             return
         try:
+            if system.WINDOWS and not system.is_admin():
+                self._restart_as_admin()
+                return
             parts = system.efi_partitions()
         except Exception as error:
             QMessageBox.warning(self, "Partitions", str(error))
@@ -441,18 +459,22 @@ class Window(QMainWindow):
 
     def find_validator(self):
         saved = self.settings.value("ocvalidate", "")
-        oc = self.workspace.oc_dir if self.workspace else Path.home()
-        candidates = [saved, shutil.which("ocvalidate"), shutil.which("ocvalidate.linux")]
-        for base in (oc, oc.parent, Path.home() / "Downloads"):
-            for pattern in ("Utilities/ocvalidate/ocvalidate.linux", "*/Utilities/ocvalidate/ocvalidate.linux"):
-                try:
-                    candidates.extend(map(str, sorted(base.glob(pattern), reverse=True)))
-                except OSError:
-                    pass
+        name = updater.ocvalidate_name()
+        candidates = [saved]
+        # As administrator, only run a program the user chose: never one that merely lies around.
+        if not (system.WINDOWS and system.is_admin()):
+            oc = self.workspace.oc_dir if self.workspace else Path.home()
+            candidates += [shutil.which("ocvalidate"), shutil.which(name)]
+            for base in (oc, oc.parent, Path.home() / "Downloads"):
+                for pattern in (f"Utilities/ocvalidate/{name}", f"*/Utilities/ocvalidate/{name}"):
+                    try:
+                        candidates.extend(map(str, sorted(base.glob(pattern), reverse=True)))
+                    except OSError:
+                        pass
         return next((c for c in candidates if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
 
     def choose_validator(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Choose ocvalidate.linux", str(Path.home()))
+        path, _ = QFileDialog.getOpenFileName(self, f"Choose {updater.ocvalidate_name()}", str(Path.home()))
         if not path:
             return None
         if not os.access(path, os.X_OK):
@@ -468,7 +490,8 @@ class Window(QMainWindow):
         if not program:
             QMessageBox.information(
                 self, "Validate",
-                "Choose ocvalidate.linux. It is in Utilities/ocvalidate of the OpenCore release you use.")
+                f"Choose {updater.ocvalidate_name()}. It is in Utilities/ocvalidate of the OpenCore release "
+                "you use.")
             program = self.choose_validator()
         if not program:
             return
