@@ -92,10 +92,13 @@ jobs:
           else
             "dist/OC Workbench.app/Contents/MacOS/oc-workbench" --self-test
           fi
+      # Homebrew has no ready-made QEMU for Intel Macs and builds it for the better part of an hour.
       - name: Install QEMU
+        if: matrix.name != 'macos-x86_64'
         run: |
           if [ "$RUNNER_OS" = Windows ]; then choco install qemu -y --no-progress; else brew install qemu; fi
       - name: Check the test run
+        if: matrix.name != 'macos-x86_64'
         env:
           PYTHONPATH: .
         run: |
