@@ -13,7 +13,7 @@ Pick the file for your distro from the Releases page (or the workflow's artifact
 | Fedora | `.rpm` | `sudo dnf install ./oc-workbench-*.rpm` |
 | openSUSE | `.rpm` | `sudo zypper install ./oc-workbench-*.rpm` |
 | Any | `.AppImage` | `chmod +x *.AppImage && ./oc-workbench-*.AppImage` |
-| Any | `.tar.gz` | unpack, then `./install.sh` |
+| Any | `.tar.gz` | unpack, then `./install.sh` (your user only, no root; `--uninstall` removes it) |
 
 x86_64 needs glibc 2.28 or newer. aarch64 needs glibc 2.39 or newer.
 There is no Flatpak: its sandbox gets in the way of mounting and writing EFI partitions.
